@@ -1,0 +1,139 @@
+"""Número da zona no envelope: ao lado do rótulo DESTINATÁRIO (bloco impresso de cabeça para baixo), sem cobrir nada.
+PDFs fictícios, gerados aqui no mesmo leiaute."""
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from app import extract as ex
+from app import main, stamp
+from test_intimacoes import PAGES
+from test_zone_groups import _solve
+
+client = TestClient(main.app)
+BLOCO = [("DESTINATÁRIO", 361.5), ("EMPRESA FICTICIA DE TESTE LTDA", 380.9), ("RUA EXEMPLO DOS TESTES 100   - BAIRRO MODELO", 391.2),
+         ("PORTO ALEGRE - RS CEP: 90000-000", 401.6)]
+
+
+def pdf(pages):
+    """pages: lista de páginas, cada uma uma lista de (texto, x, y, de_cabeça_para_baixo)."""
+    w = PdfWriter()
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica"), NameObject("/Encoding"): NameObject("/WinAnsiEncoding")})
+    for runs in pages:
+        p = w.add_blank_page(595.27, 847.56)
+        p[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+        data = b""
+        for text, x, y, rot in runs:
+            m = b"-1 0 0 -1" if rot else b"1 0 0 1"
+            data += b"BT /F1 9 Tf %s %.2f %.2f Tm (%s) Tj ET\n" % (m, x, y, text.encode("cp1252"))
+        s = DecodedStreamObject()
+        s.set_data(data)
+        p[NameObject("/Contents")] = w._add_object(s)
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+AR = [(t, 542.8, y, True) for t, y in BLOCO]
+FRENTE = [("DEVEDOR/RESPONSAVEL: FICTICIO", 45, 717, False)]
+
+
+def runs(data, page=0):
+    return stamp.text_runs(PdfReader(io.BytesIO(data)).pages[page])
+
+
+def stamped(data, name="Norte", seq="3/24"):
+    w = PdfWriter()
+    p = w.add_page(PdfReader(io.BytesIO(data)).pages[0])
+    slot = stamp.find_slot(p)
+    assert slot is not None and stamp.apply(p, slot, name, seq)
+    buf = io.BytesIO()
+    w.write(buf)
+    return slot, buf.getvalue()
+
+
+def test_carimba_ao_lado_do_rotulo_girado_e_sem_perder_texto():
+    base = pdf([AR])
+    slot, out = stamped(base)
+    after = runs(out)
+    new = [r for r in after if "3/24" in r.text]
+    assert len(new) == 1 and new[0].flipped and "NORTE" in new[0].text
+    assert new[0].y == pytest.approx(361.5, abs=0.1)
+    label = next(r for r in after if r.text.startswith("DESTINAT"))
+    block = min(r.box[0] for r in runs(base))
+    assert block - 1 <= new[0].box[0] and new[0].box[2] < label.box[0]       # dentro da largura do bloco, sem tocar o rótulo
+    assert [r.text for r in runs(base)] == [r.text for r in after if "3/24" not in r.text]
+
+
+def test_nome_enorme_e_abreviado_e_o_numero_fica():
+    _, out = stamped(pdf([AR]), "Zona Muito Extensa do Extremo Sul e das Ilhas", "123/456")
+    new = next(r for r in runs(out) if "123/456" in r.text)
+    assert new.text.endswith("123/456") and new.size >= 7 and len(new.text) < 40
+
+
+def test_sem_bloco_ou_sem_espaco_nao_carimba():
+    page = lambda rs: PdfReader(io.BytesIO(pdf([rs]))).pages[0]
+    assert stamp.find_slot(page(FRENTE)) is None
+    assert stamp.find_slot(page([("DESTINATARIO", 100, 227, False)])) is None                     # o do canhoto, em pé
+    assert stamp.find_slot(page(AR + [("CARIMBO ANTIGO", 440, 361.5, True)])) is None             # espaço ocupado
+    curto = [("DESTINATÁRIO", 542.8, 361.5, True), ("ANA", 542.8, 380.9, True), ("RUA A 1", 542.8, 391.2, True)]
+    assert stamp.find_slot(page([(t, x, y, r) for t, x, y, r in curto])) is None                  # bloco estreito demais
+
+
+def _job_intimacoes(monkeypatch, pages_text):
+    n = len(pages_text)
+    data = pdf([AR if i % 2 else FRENTE for i in range(n)])
+    monkeypatch.setattr(ex, "_read_pdf_pages", lambda _d: pages_text)
+    jid = client.post("/api/upload", files={"file": ("int.pdf", data, "application/pdf")}).json()["job_id"]
+    for _ in range(100):
+        if client.get(f"/api/jobs/{jid}").json()["state"] == "revisao":
+            break
+        __import__("time").sleep(0.1)
+    for k, s in enumerate(main._job(jid).stops):
+        s.lat, s.lon, s.status = -30.03 - k / 1000, -51.19, "ok"
+    return jid
+
+
+def test_numeracao_nas_rotas_no_pdf_e_no_csv(monkeypatch):
+    jid = _job_intimacoes(monkeypatch, PAGES)
+    res = _solve(jid, [], drivers=[{"label": "Ana"}])
+    d = res["drivers"][0]
+    seqs = [x["seq"] for s in d["stops"] for x in s["deliveries"]]
+    total = d["deliveries"]
+    assert d["stamp"] == "Ana" and seqs == [f"{i}/{total}" for i in range(1, total + 1)] and res["stamp_failed"] == []
+    out = client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0").content
+    found = [r.text for p in PdfReader(io.BytesIO(out)).pages for r in stamp.text_runs(p) if r.text.startswith("ANA")]
+    assert [t.split()[-1] for t in found] == seqs
+    plain = client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0&numerar=0").content
+    assert not any(r.text.startswith("ANA") for p in PdfReader(io.BytesIO(plain)).pages for r in stamp.text_runs(p))
+    csv = client.get(f"/api/jobs/{jid}/export.csv").text.splitlines()
+    assert csv[0].endswith(";numero") and csv[1].endswith(f";1/{total}")
+
+
+def test_pagina_sem_bloco_aparece_como_nao_carimbada(monkeypatch):
+    jid = _job_intimacoes(monkeypatch, PAGES)
+    job = main._job(jid)
+    job.sources[0] = pdf([FRENTE] * len(PAGES))
+    res = _solve(jid, [], drivers=[{"label": "Ana"}])
+    assert res["stamp_failed"] == sorted(s.pages[0] + 1 for s in job.stops)
+
+
+def test_nome_do_carimbo():
+    assert main._stamp_name({"group": "Sul", "mode": "moto", "label": "Ana"}) == "Sul"
+    assert main._stamp_name({"group": "", "mode": "pe", "label": "A pé (Centro)"}) == "CENTRO"
+    assert main._stamp_name({"group": "", "mode": "moto", "label": "Ana"}) == "Ana"
+
+
+def test_mover_parada_renumera(monkeypatch):
+    jid = _job_intimacoes(monkeypatch, PAGES)
+    res = _solve(jid, [], drivers=[{"label": "Ana"}, {"label": "Bia"}])
+    src = next(d for d in res["drivers"] if d["stops"])
+    to = next(d["index"] for d in res["drivers"] if d["index"] != src["index"])
+    r = client.post(f"/api/jobs/{jid}/move", json={"stop": src["stops"][0]["id"], "to": to, "preview": False})
+    assert r.status_code == 200, r.text
+    for d in client.get(f"/api/jobs/{jid}/result").json()["drivers"]:
+        seqs = [x["seq"] for s in d["stops"] for x in s["deliveries"]]
+        assert seqs == [f"{i}/{d['deliveries']}" for i in range(1, d["deliveries"] + 1)]

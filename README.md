@@ -218,6 +218,10 @@ Opcional. Em **Zonas por entregador** (etapa dos entregadores) dá para desenhar
 - **Faixa de borda (Avançado):** por zona, em metros (padrão 0). Como o endereço é a rua, uma entrega pode cair do outro lado da linha; o resumo mostra quantas paradas ficam a até 80 m do contorno para conferir.
 - **Tempo de cálculo:** cada zona roda o solver à parte (pequena: poucos segundos). Medido com 1400 entregas, 14 entregadores, uma zona de moto com 2 e uma a pé com 1: ~40 s, contra ~35 s sem zonas.
 
+## Número no envelope
+
+Cada rota numera as suas entregas na ordem de visita (**N/total**), na tela, na rota impressa e no CSV (coluna `numero`). Quando a lista veio de PDF de intimações, os PDFs gerados pelo app levam `ZONA  3/24` (ou `CENTRO`, ou o nome do entregador nas rotas sem zona) na 2ª página, na linha do rótulo DESTINATÁRIO, que aparece na janela do envelope. A posição é medida em cada intimação: nada do texto original é coberto, o nome é abreviado se precisar, e intimação sem espaço livre sai sem número, com aviso na tela dizendo a página. **Numerar os envelopes nos PDFs** (menu "Todas as rotas") desliga. O arquivo enviado não é alterado; mover uma parada renumera.
+
 ## Aparência
 
 O visual segue a sinalização viária: faixa de asfalto no topo com as três etapas como uma linha de percurso, fundo de concreto e papel nos painéis. O **amarelo de placa** aparece só na ação principal de cada tela e na etapa atual; cada entregador tem uma **placa de linha** colorida (a mesma no quadro de rotas, na legenda e nos pinos do mapa). Números e títulos usam fonte condensada, como em placas e quadros de horários. A barra de carga de cada entregador cresce ao chegar o resultado (sem movimento se o sistema pedir menos animação).
