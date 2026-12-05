@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import addrmemory, jobs, pedestrian, templates, zonegroups, zonestore, zones
+from . import addrmemory, jobs, parity, pedestrian, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
 from .extract import COLUMN_LABELS, NeedMapping, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
@@ -91,6 +91,14 @@ class ZoneIn(BaseModel):
     drivers: list[int] = Field(default_factory=list, max_length=40)           # posições na lista de entregadores
     start: PointIn = PointIn()                                                # ponto de partida da zona (opcional)
     edge_m: float = Field(0.0, ge=0, le=500)                                  # faixa em volta do contorno
+    parity_m: float = Field(60.0, ge=0, le=200)                               # margem da divisão par/ímpar
+
+
+class SideRuleIn(BaseModel):
+    key: str = Field(max_length=200)                  # rua (chave normalizada)
+    parity: Literal["par", "impar"]
+    pair: list[str] = Field(min_length=2, max_length=2)   # nomes das duas zonas ("" = fora das zonas)
+    to: str = Field("", max_length=60)
 
 
 class SolveIn(BaseModel):
@@ -108,6 +116,8 @@ class SolveIn(BaseModel):
     traffic: float = Field(1.0, ge=1.0, le=2.0)   # trânsito esperado: multiplica o tempo de deslocamento das motos (1 = rua livre)
     pedestrian: PedestrianIn = PedestrianIn()
     zones: list[ZoneIn] = Field(default_factory=list, max_length=40)
+    parity: bool = False                          # separar lados par e ímpar nas divisas
+    side_rules: list[SideRuleIn] = Field(default_factory=list, max_length=2000)
 
 
 class MoveIn(BaseModel):
@@ -411,6 +421,7 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
         if not in_region(lat, lon):
             raise HTTPException(400, "Coordenadas fora de Porto Alegre.")
         stop.lat, stop.lon, stop.status, stop.precision, stop.reason = lat, lon, "ok", "manual", ""
+        stop.side = ""
         addrmemory.remember(stop.src_query, lat, lon)
     elif body.address is not None:
         stop.address, stop.query, stop.status = body.address.strip(), to_query(body.address), "pendente"
@@ -491,8 +502,46 @@ def _zone_specs(req: SolveIn, geocoder=None) -> list[zonegroups.ZoneSpec]:
             start = _resolve(z.start, geocoder)
             if start is None:
                 raise ValueError(f"Zona \"{name}\": não foi possível localizar o ponto de partida.")
-        out.append(zonegroups.ZoneSpec(name, np.array(z.polygon, dtype=float), z.profile, list(z.drivers), start, z.edge_m))
+        out.append(zonegroups.ZoneSpec(name, np.array(z.polygon, dtype=float), z.profile, list(z.drivers), start, z.edge_m,
+                                       z.parity_m if req.parity else 0.0))
     return out
+
+
+def _visits(job: jobs.Job) -> tuple[list, list[list], np.ndarray]:
+    """Entregas localizadas; várias no mesmo ponto (casa ou condomínio) viram UMA parada."""
+    ok = [s for s in job.stops if s.status == "ok"]
+    by_point: dict[tuple[float, float], list] = {}
+    for s in ok:
+        by_point.setdefault((round(s.lat, 6), round(s.lon, 6)), []).append(s)
+    visits = list(by_point.values())
+    return ok, visits, np.array([[v[0].lat, v[0].lon] for v in visits]).reshape(-1, 2)
+
+
+def _zone_labels(req: SolveIn, specs, visits, stop_xy):
+    """Zona de cada parada, já com a divisão par/ímpar quando ligada. Devolve (rótulos, avisos, grupos da divisa)."""
+    ped_on = SETTINGS.pedestrian and req.pedestrian.enabled
+    in_zone = pedestrian.inside(stop_xy) if ped_on and len(visits) else np.zeros(len(visits), dtype=bool)
+    labels, warns = zonegroups.assign(stop_xy, in_zone, specs)
+    rows = []
+    if req.parity:
+        infos = [(parity.side_of(v[0].query),
+                  any(x.side in ("numero", "lado") or (not x.side and x.precision != "aproximado") for x in v), len(v))
+                 for v in visits]
+        labels, rows = parity.review(stop_xy, infos, specs, labels, [r.model_dump() for r in req.side_rules])
+    return labels, warns, rows
+
+
+@app.post("/api/jobs/{job_id}/divisa")
+def side_review(job_id: str, req: SolveIn):
+    """Conferência antes de calcular: ruas na divisa, lado, destino proposto e se a posição é estimada."""
+    job = _job(job_id)
+    req = req.model_copy(update={"parity": True, "require_drivers": False})
+    try:
+        specs = _zone_specs(req)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    _, visits, stop_xy = _visits(job)
+    return {"rows": _zone_labels(req, specs, visits, stop_xy)[2]}
 
 
 def _run_solve(job: jobs.Job, req: SolveIn) -> None:
@@ -516,19 +565,12 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             raise ValueError("Ponto de partida não localizado para: " + ", ".join(bad)
                              + ". Informe o endereço completo ou as coordenadas.")
 
-        ok = [s for s in job.stops if s.status == "ok"]
+        ok, visits, stop_xy = _visits(job)
         if not ok:
             raise ValueError("Não há endereços localizados para roteirizar.")
         job.state, job.message = "calculando", "Calculando tempos de deslocamento e rotas"
 
-        # Várias entregas no mesmo ponto (casa ou condomínio) viram UMA parada: o entregador para uma vez.
-        by_point: dict[tuple[float, float], list] = {}
-        for s in ok:
-            by_point.setdefault((round(s.lat, 6), round(s.lon, 6)), []).append(s)
-        visits = list(by_point.values())
-
         zone_names, zone_centers = zones.load()
-        stop_xy = np.array([[v[0].lat, v[0].lon] for v in visits])
         zone_idx = zones.assign(stop_xy)
         for v, z in zip(visits, zone_idx):
             for s in v:
@@ -557,9 +599,8 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         # Zonas: a zona a pé do Centro vem primeiro; depois as zonas desenhadas (cada uma com seu grupo de
         # entregadores); o resto vai para os entregadores livres (os que não estão em nenhuma zona).
         ped_on = SETTINGS.pedestrian and req.pedestrian.enabled
-        in_zone = pedestrian.inside(stop_xy) if ped_on else np.zeros(len(visits), dtype=bool)
         specs = _zone_specs(req, geocoder)
-        labels, zone_warnings = zonegroups.assign(stop_xy, in_zone, specs)
+        labels, zone_warnings, sides = _zone_labels(req, specs, visits, stop_xy)
         for zi, z in enumerate(specs):
             for j in np.flatnonzero(labels == zi):
                 for s in visits[j]:
@@ -785,7 +826,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             "total_min": round(total_seconds / 60), "status": res.status if res else "ok",
             "deliveries": len(ok), "visits": len(visits), "extra_delivery_seconds": extra, "tolerance_seconds": tol, "traffic": req.traffic,
             "zone_purity": round(sum(a * b for a, b in shares) / max(sum(b for _, b in shares), 1), 2),
-            "drivers": all_out, "pedestrian": pedestrian_out, "zones": zones_out, "zone_warnings": zone_warnings,
+            "drivers": all_out, "pedestrian": pedestrian_out, "zones": zones_out, "zone_warnings": zone_warnings, "sides": sides,
             "has_pages": bool(job.sources),
             "unrouted": [s.public() for s in job.stops if s.status == "revisar"],
         }

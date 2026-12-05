@@ -24,6 +24,7 @@ class ZoneSpec:
     drivers: list[int] = field(default_factory=list)   # posições na lista de entregadores
     start: tuple[float, float] | None = None  # perfil "pe": ponto onde o grupo sai e volta
     edge_m: float = 0.0                      # faixa em volta do contorno que também conta como da zona
+    parity_m: float = 0.0                    # margem da divisão par/ímpar nas divisas (0 = desligada)
 
 
 def assign(stop_xy: np.ndarray, in_builtin: np.ndarray, zones: list[ZoneSpec]) -> tuple[np.ndarray, list[str]]:

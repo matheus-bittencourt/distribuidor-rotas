@@ -28,6 +28,7 @@ class SavedZone(BaseModel):
     start_lat: float | None = Field(None, ge=-90, le=90)                # posição, quando escolhido na lista do dia
     start_lon: float | None = Field(None, ge=-180, le=180)
     edge: float = Field(0.0, ge=0, le=500)
+    parity_m: float = Field(60.0, ge=0, le=200)                         # margem da divisão par/ímpar
     poly: list[tuple[float, float]] = Field(min_length=3, max_length=500)   # [lat, lon]
 
 
@@ -37,10 +38,20 @@ class SavedStart(BaseModel):
     start_lon: float | None = Field(None, ge=-180, le=180)
 
 
+class SideRule(BaseModel):
+    """Troca feita na conferência: este lado desta rua, nesta divisa, vai para `to` ("" = fora das zonas)."""
+    key: str = Field(max_length=200)
+    parity: Literal["par", "impar"]
+    pair: list[str] = Field(min_length=2, max_length=2)
+    to: str = Field("", max_length=60)
+
+
 class SavedZones(BaseModel):
     zones: list[SavedZone] = Field(default_factory=list, max_length=MAX_ZONES)
     centro: SavedStart = Field(default_factory=SavedStart)             # partida da rota a pé do Centro
     require: bool = False                                               # exigir entregador em todas as zonas
+    parity: bool = False                                                # separar lados par e ímpar nas divisas
+    rules: list[SideRule] = Field(default_factory=list, max_length=2000)
 
 
 def load() -> SavedZones:

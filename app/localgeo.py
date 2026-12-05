@@ -98,22 +98,26 @@ class LocalGeocoder:
         return keep(self.by_core[names[0]]) if len(names) == 1 else []
 
     @staticmethod
-    def _locate(s: dict, num: int | None) -> tuple[float, float, str]:
+    def _locate(s: dict, num: int | None) -> tuple[float, float, str, str]:
+        """(lat, lon, precisão, referência do lado): "numero" (o próprio número está no mapa), "lado" (estimado
+        pelos vizinhos do MESMO lado da rua) ou "estimada" (sem referência de lado)."""
         a = s["a"]
         if num is not None and a:
-            nums = [x[0] for x in a]
             for x in a:
                 if x[0] == num:
-                    return x[1], x[2], "exato"
-            lo = max((x for x in a if x[0] < num), default=None, key=lambda x: x[0])
-            hi = min((x for x in a if x[0] > num), default=None, key=lambda x: x[0])
-            if lo and hi and hi[0] - lo[0] <= EXACT_GAP:
-                f = (num - lo[0]) / (hi[0] - lo[0])
-                return lo[1] + f * (hi[1] - lo[1]), lo[2] + f * (hi[2] - lo[2]), "exato"
-            best = min(a, key=lambda x: abs(x[0] - num))
-            if abs(best[0] - num) <= NEAR_GAP and nums:
-                return best[1], best[2], "aproximado"
-        return s["ctr"][0], s["ctr"][1], "aproximado"
+                    return x[1], x[2], "exato", "numero"
+            same = [x for x in a if x[0] % 2 == num % 2]
+            for pool, side in ((same, "lado"), (a, "estimada")):     # pares e ímpares ficam em calçadas opostas
+                lo = max((x for x in pool if x[0] < num), default=None, key=lambda x: x[0])
+                hi = min((x for x in pool if x[0] > num), default=None, key=lambda x: x[0])
+                if lo and hi and hi[0] - lo[0] <= EXACT_GAP:
+                    f = (num - lo[0]) / (hi[0] - lo[0])
+                    return lo[1] + f * (hi[1] - lo[1]), lo[2] + f * (hi[2] - lo[2]), "exato", side
+            for pool, side in ((same, "lado"), (a, "estimada")):
+                best = min(pool, key=lambda x: abs(x[0] - num), default=None)
+                if best and abs(best[0] - num) <= NEAR_GAP:
+                    return best[1], best[2], "aproximado", side
+        return s["ctr"][0], s["ctr"][1], "aproximado", "estimada"
 
     def geocode(self, query: str, wide: bool = False) -> Geo | None:
         street, num = parse_query(query)
@@ -146,11 +150,11 @@ class LocalGeocoder:
             return (s["poa"], near, has, fits, len(s["a"]), s.get("len", len(s["pts"])))
         ranked = sorted(cands, key=score, reverse=True)
         best = ranked[0]
-        lat, lon, precision = self._locate(best, num)
+        lat, lon, precision, side = self._locate(best, num)
         # ainda empatado nos critérios fortes: não dá para afirmar que é esta rua
         if len(ranked) > 1 and score(ranked[1])[:4] == score(best)[:4] and precision == "exato":
             precision = "aproximado"
-        return Geo(lat, lon, precision, "Porto Alegre" if best["poa"] else "")
+        return Geo(lat, lon, precision, "Porto Alegre" if best["poa"] else "", side)
 
     def _hood(self, query: str) -> tuple[float, float] | None:
         for part in neighbourhood_parts(query):

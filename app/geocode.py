@@ -27,6 +27,7 @@ class Geo:
     lon: float
     precision: str  # exato | aproximado
     city: str = ""
+    side: str = ""    # referência do lado da rua: "numero" | "lado" | "estimada" | "" (provedor não informa)
 
 
 def _inside(lat: float, lon: float, box) -> bool:
@@ -183,6 +184,7 @@ def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lamb
             hit = addrmemory.get(s.query)
             if hit and in_region(*hit):
                 s.lat, s.lon, s.status, s.precision, s.reason = hit[0], hit[1], "ok", "manual", ""
+                s.side = ""
                 remembered += 1
             else:
                 rest.append(s)
@@ -218,7 +220,7 @@ def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lamb
             s.status, s.reason = "revisar", "fora de Porto Alegre"
         else:
             s.status, s.reason = "ok", ""
-            s.lat, s.lon, s.precision = res.lat, res.lon, res.precision
+            s.lat, s.lon, s.precision, s.side = res.lat, res.lon, res.precision, res.side
             if res.precision == "aproximado":
                 s.reason = "posição aproximada (rua, sem o número)"
     return remembered
