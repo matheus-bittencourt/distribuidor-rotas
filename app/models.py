@@ -14,6 +14,7 @@ class Stop:
     lat: float | None = None
     lon: float | None = None
     precision: str = ""     # exato | aproximado | manual
+    side: str = ""          # referência do lado da rua no mapa offline: numero | lado | estimada
     reason: str = ""        # motivo quando status == revisar
     zone: str = ""
     pages: list[int] = field(default_factory=list)  # páginas desta entrega no PDF original (intimações)

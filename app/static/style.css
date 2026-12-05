@@ -491,6 +491,10 @@ kbd { font: 600 .8125rem ui-monospace, Consolas, monospace; padding: 0 .35em; bo
 .zwho { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); column-gap: .75rem; }
 .zwho legend, .zwho > p { grid-column: 1 / -1; }
 .zpick { overflow-wrap: anywhere; }
+.zsides > summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: center; font-weight: 600; }
+.zsides ul { list-style: none; margin: .25rem 0 0; padding: 0; }
+.zsides li { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .35rem .75rem; align-items: center; padding: .5rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; font-size: .9375rem; }
+.zsides select { width: 100%; min-width: 0; }
 .zpick select, .zpick input { width: 100%; min-width: 0; }
 .zpick input { margin-top: .4rem; }
 .zadv > summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: center; color: var(--accent); font-weight: 600; font-size: .8125rem; }

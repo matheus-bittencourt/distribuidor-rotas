@@ -169,6 +169,8 @@
         <p class="hint">Opcional. Desenhe no mapa uma área de qualquer formato (marque os cantos, quantos precisar) e escolha quem atende nela: as entregas dentro dela vão só para esses entregadores (com mais de um, eles dividem a zona entre si). As entregas fora de qualquer zona vão para os entregadores que ficaram sem zona. A zona a pé do Centro continua valendo primeiro.</p>
         <label class="check"><input type="checkbox" id="z-require"> Exigir entregador em todas as zonas</label>
         <p class="hint">Desmarcado, cada zona sem entregador vira uma rota própria, para você decidir depois quem leva.</p>
+        <label class="check"><input type="checkbox" id="z-parity"> Separar lados par e ímpar nas divisas</label>
+        <p class="hint">Perto de um contorno, cada lado da rua vai inteiro para a zona em que está mais "para dentro". Confira a lista "Ruas na divisa" abaixo das zonas.</p>
         <div id="zmap" role="region" aria-label="Mapa para desenhar zonas"></div>
         <div class="actions tight" id="z-actions">
           <button id="z-new" class="ghost" type="button">Desenhar nova zona</button>
@@ -181,6 +183,7 @@
         <p id="z-help" class="hint" role="status"></p>
         <p id="z-save" class="hint" role="status"></p>
         <div id="zlist"></div>
+        <section id="z-sides" aria-live="polite" hidden></section>
       </div>
     </details>
 

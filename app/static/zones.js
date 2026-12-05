@@ -5,16 +5,16 @@
 const ZONES_KEY = "distribuidor.zonas.v1";
 const ZCOLORS = ["#0f766e", "#b45309", "#1d4ed8", "#be185d", "#4d7c0f", "#7e22ce", "#b91c1c", "#0e7490"];
 const zcolor = (i) => ZCOLORS[i % ZCOLORS.length];
-const Z = { list: [], centro: { start: "", start_lat: null, start_lon: null }, require: false, stops: [], map: null, layers: [], stopLayer: null, builtin: null, pts: [], job: null, draft: null, edit: null, editMarkers: [] };
+const Z = { list: [], centro: { start: "", start_lat: null, start_lon: null }, require: false, parity: false, rules: [], stops: [], map: null, layers: [], stopLayer: null, builtin: null, pts: [], job: null, draft: null, edit: null, editMarkers: [] };
 
 const zClean = (v) => (Array.isArray(v) ? v : []).filter((z) => z && Array.isArray(z.poly) && z.poly.length >= 3).map((z) => ({
   name: String(z.name || ""), profile: z.profile === "pe" ? "pe" : "moto", labels: Array.isArray(z.labels) ? z.labels.map(String) : [],
-  ...zStartOf(z), edge: Number(z.edge) || 0, poly: z.poly.map(([a, b]) => [+a, +b]),
+  ...zStartOf(z), edge: Number(z.edge) || 0, parity_m: Number(z.parity_m ?? 60), poly: z.poly.map(([a, b]) => [+a, +b]),
 }));
 const zStartOf = (o) => ({ start: String(o?.start || ""), start_lat: o?.start_lat ?? null, start_lon: o?.start_lon ?? null });
 async function zLoad() {
   let fromServer = null;
-  try { const saved = await api("/api/zonas"); fromServer = zClean(saved.zones); Z.centro = zStartOf(saved.centro); Z.require = !!saved.require; } catch { /* servidor sem o arquivo: usa a reserva do navegador */ }
+  try { const saved = await api("/api/zonas"); fromServer = zClean(saved.zones); Z.centro = zStartOf(saved.centro); Z.require = !!saved.require; Z.parity = !!saved.parity; Z.rules = saved.rules || []; } catch { /* servidor sem o arquivo: usa a reserva do navegador */ }
   let local = [];
   try { local = zClean(JSON.parse(localStorage.getItem(ZONES_KEY))); } catch {}
   if (fromServer && fromServer.length) Z.list = fromServer;
@@ -24,9 +24,10 @@ let zTimer = null;
 function zSave() {
   try { localStorage.setItem(ZONES_KEY, JSON.stringify(Z.list)); } catch {}
   clearTimeout(zTimer);
+  zSidesSoon();
   zTimer = setTimeout(async () => {
     const note = $("z-save");
-    try { await api("/api/zonas", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ zones: Z.list, centro: Z.centro, require: Z.require }) }); note.textContent = "Zonas salvas no arquivo data/zonas.json."; note.classList.remove("warnline"); }
+    try { await api("/api/zonas", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ zones: Z.list, centro: Z.centro, require: Z.require, parity: Z.parity, rules: Z.rules }) }); note.textContent = "Zonas salvas no arquivo data/zonas.json."; note.classList.remove("warnline"); }
     catch (e) { note.textContent = `Não consegui salvar no arquivo (${e.message}). As zonas ficam só neste navegador.`; note.classList.add("warnline"); }
   }, 500);
 }
@@ -76,7 +77,7 @@ async function zLoadStops() {
   Z.stopLayer = L.layerGroup(Z.pts.map((p) => L.circleMarker(p, { radius: 2.5, color: "#475569", weight: 1, fillOpacity: 0.7, interactive: false }))).addTo(Z.map);
   if (Z.pts.length && !Z.fitted) { Z.fitted = true; Z.map.fitBounds(L.latLngBounds(Z.pts), { padding: [20, 20] }); }
 }
-function zonesOnIngest() { Z.fitted = false; zLoadStops().then(() => { zRenderList(); zRenderCentro(); }); }
+function zonesOnIngest() { Z.fitted = false; zLoadStops().then(() => { zRenderList(); zRenderCentro(); zSidesSoon(); }); }
 
 // ---- ponto de partida: um endereço da lista de hoje dentro da área, outro digitado, ou o padrão
 function zCoords(text) {
@@ -164,7 +165,7 @@ function zFinishDraw() {
   const poly = d.pts.slice(); zCancelDraw(); zAdd(poly);
 }
 function zAdd(poly) {
-  Z.list.push({ name: `Zona ${Z.list.length + 1}`, profile: "moto", labels: [], ...zStartOf(), edge: 0, poly });
+  Z.list.push({ name: `Zona ${Z.list.length + 1}`, profile: "moto", labels: [], ...zStartOf(), edge: 0, parity_m: 60, poly });
   zSave(); zRender();
   const cards = $("zlist").querySelectorAll(".zcard"); cards[cards.length - 1]?.querySelector("input[type=text]")?.focus();
   announce("Zona criada. Escolha quem atende nela.");
@@ -218,7 +219,11 @@ function zRenderList() {
   Z.list.forEach((z, i) => {
     const c = zcolor(i), id = `zc-${i}`;
     const name = el("input", { type: "text", id: `${id}-name`, value: z.name, maxlength: "60", "aria-label": `Nome da zona ${i + 1}` });
-    name.addEventListener("input", () => { z.name = name.value; zSave(); zDrawPolygons(); zSummary(); });
+    name.addEventListener("input", () => {
+      const before = zName(z, i); z.name = name.value; const after = zName(z, i), swap = (n) => (n === before ? after : n);
+      Z.rules = Z.rules.map((r) => ({ ...r, pair: r.pair.map(swap), to: swap(r.to) }));       // as trocas feitas na conferência seguem o nome
+      zSave(); zDrawPolygons(); zSummary();
+    });
     const profile = el("select", { id: `${id}-profile`, "aria-label": `Como atende ${z.name || `zona ${i + 1}`}` },
       el("option", { value: "moto" }, "Moto: chega no ponto de chegada"), el("option", { value: "pe" }, "A pé: termina na última entrega"));
     profile.value = z.profile;
@@ -226,6 +231,8 @@ function zRenderList() {
     const start = zStartPicker(`${id}-start`, z, z.poly, z.edge, "Ponto de partida desta zona", z.profile === "pe" ? "Padrão: a parada mais central da zona" : "Padrão: o ponto de partida geral");
     const edge = el("input", { type: "number", id: `${id}-edge`, min: "0", max: "500", step: "10", value: String(z.edge || 0) });
     edge.addEventListener("input", () => { z.edge = Math.max(0, Math.min(500, parseFloat(edge.value) || 0)); zSave(); zFillInfo(); });
+    const margin = el("input", { type: "number", id: `${id}-parity`, min: "0", max: "200", step: "10", value: String(z.parity_m) });
+    margin.addEventListener("input", () => { z.parity_m = Math.max(0, Math.min(200, parseFloat(margin.value) || 0)); zSave(); });
     // quem atende: chips dos escolhidos (tocar tira) e uma lista para adicionar, em vez de uma caixa por entregador
     const who = el("fieldset", { class: "zwho" }, el("legend", {}, "Quem atende nesta zona"));
     const chosen = z.labels.filter((l) => names.includes(l));
@@ -259,6 +266,8 @@ function zRenderList() {
         start),
       ...(z.profile === "moto" ? [el("p", { class: "hint" }, "Entregador que informa o próprio endereço sai de casa, não deste ponto.")] : []),
       who,
+      ...(Z.parity ? [el("div", { class: "field" }, el("label", { for: `${id}-parity` }, "Margem par/ímpar na divisa (m)"), margin,
+        el("span", { class: "hint" }, "Ruas até essa distância do contorno têm cada lado juntado numa zona. 0 = não mexer nesta zona."))] : []),
       el("details", { class: "zadv" }, el("summary", {}, "Avançado"),
         el("div", { class: "field" }, el("label", { for: `${id}-edge` }, "Faixa de borda (m)"), edge,
           el("span", { class: "hint" }, "Entregas até essa distância do contorno também entram na zona. Útil porque o endereço é a rua, e a rua pode ficar do outro lado da linha. 0 = só o que está dentro."))),
@@ -299,12 +308,52 @@ function zSummary() {
 }
 function zRender() { if (Z.map) zDrawPolygons(); zRenderList(); if (!Z.draft) zSetMode(false); }
 
+// ---- conferência: ruas na divisa, lado, destino proposto (o servidor calcula com a lista de hoje)
+let zSidesTimer = null, zSidesSeq = 0;
+function zSidesSoon() { clearTimeout(zSidesTimer); zSidesTimer = setTimeout(zSides, 700); }
+const zDest = (n) => n || "fora das zonas";
+async function zSides() {
+  const box = $("z-sides"), seq = ++zSidesSeq;
+  if (!Z.parity || !Z.list.length || !state.job) { box.hidden = true; box.replaceChildren(); return; }
+  let rows;
+  try {
+    rows = (await api(`/api/jobs/${state.job}/divisa`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+      depot: { address: "" }, drivers: [], pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false },
+      zones: zonesPayload().map((z) => ({ ...z, drivers: [], start: {} })), side_rules: Z.rules,
+    }) })).rows;
+  } catch (e) { if (seq === zSidesSeq) { box.hidden = false; box.replaceChildren(el("p", { class: "hint warnline" }, `Não consegui montar a lista das ruas na divisa: ${e.message}`)); } return; }
+  if (seq !== zSidesSeq) return;
+  const est = rows.filter((r) => r.estimated).length;
+  const open = box.querySelector("details")?.open ?? rows.length <= 12;
+  box.hidden = false;
+  box.replaceChildren(el("details", { class: "zsides" },
+    el("summary", {}, `Ruas na divisa: ${rows.length ? `${rows.length} lado${rows.length > 1 ? "s" : ""} de rua` : "nenhuma"}${est ? ` · ${est} com posição estimada` : ""}`),
+    ...(est ? [el("p", { class: "hint" }, "Posição estimada: o mapa não tem referência daquele lado da rua. Confira essas primeiro.")] : []),
+    el("ul", {}, ...[...rows].sort((a, b) => b.estimated - a.estimated || a.street.localeCompare(b.street, "pt-BR")).map((r, k) => {
+      const side = r.parity === "par" ? "pares" : "ímpares";
+      const sel = el("select", { id: `zs-${k}`, "aria-label": `Para onde vão os ${side} de ${r.street}` },
+        el("option", { value: "auto" }, r.auto ? `Automático: ${zDest(r.to)}` : "Voltar ao automático"),
+        ...r.pair.map((n, j) => el("option", { value: String(j) }, `Sempre ${zDest(n)}`)));
+      sel.value = r.auto ? "auto" : String(r.pair.indexOf(r.to));
+      sel.addEventListener("change", () => {
+        const same = (x) => x.key === r.key && x.parity === r.parity && r.pair.every((n) => x.pair.includes(n));
+        Z.rules = Z.rules.filter((x) => !same(x));
+        if (sel.value !== "auto") Z.rules.push({ key: r.key, parity: r.parity, pair: r.pair, to: r.pair[+sel.value] });
+        zSave(); announce(`${r.street}, ${side}: ${sel.options[sel.selectedIndex].text}`);
+      });
+      return el("li", {}, el("span", {}, el("strong", {}, r.street), ` · ${side} · ${r.deliveries} entrega${r.deliveries === 1 ? "" : "s"} · divisa ${r.pair.map(zDest).join(" / ")}`,
+        ...(r.estimated ? [el("span", { class: "approx" }, " ", icon("alert"), " posição estimada")] : [])), sel);
+    }))));
+  box.querySelector("details").open = open;
+}
+
 // ---- usado por app.js
+const zName = (z, i) => z.name.trim() || `Zona ${i + 1}`;
 function zonesPayload() {
   const names = parseDrivers().map((d) => d.label);
   return Z.list.map((z, i) => {
     const start = zStartPayload(z);
-    return { name: z.name.trim() || `Zona ${i + 1}`, polygon: z.poly, profile: z.profile, drivers: z.labels.map((l) => names.indexOf(l)).filter((k) => k >= 0), start, edge_m: z.edge || 0 };
+    return { name: zName(z, i), parity_m: z.parity_m, polygon: z.poly, profile: z.profile, drivers: z.labels.map((l) => names.indexOf(l)).filter((k) => k >= 0), start, edge_m: z.edge || 0 };
   });
 }
 
@@ -314,6 +363,9 @@ async function zonesInit(oldCentro) {
   $("z-require").checked = Z.require;
   $("z-require").addEventListener("change", () => { Z.require = $("z-require").checked; zSave(); zRenderList(); });
   zRenderCentro();
+  $("z-parity").checked = Z.parity;
+  $("z-parity").addEventListener("change", () => { Z.parity = $("z-parity").checked; zSave(); zRenderList(); });
+  $("ped-on").addEventListener("change", zSidesSoon);
   const box = $("zones-box");
   zSetMode(false); zRenderList();
   box.addEventListener("toggle", () => {
