@@ -195,7 +195,7 @@ async function init() {
   drop.addEventListener("drop", (e) => e.dataTransfer.files.length && upload([...e.dataTransfer.files]));
   updatePlan();
   const saved = (() => { try { return sessionStorage.getItem(JOB_KEY); } catch { return null; } })();
-  if (saved) await restore(saved);
+  if (saved) { state.seedList = true; await restore(saved); }
   guideInit();
   mapInit();
   zonesInit(p.pedstart);
@@ -348,7 +348,7 @@ async function restore(id) {
     if (j.state === "erro") { setStatus("s1status", j.error, "err"); return; }
     renderIngest(j);
     if (j.state === "calculando") return awaitResult();
-    if (j.state === "pronto") renderResult(await api(`/api/jobs/${id}/result`));
+    if (j.state === "pronto") renderResult(await fetchResult());
   } catch { state.job = null; setHasJob(false); show("wipe", false); try { sessionStorage.removeItem(JOB_KEY); } catch {} }
 }
 
@@ -393,7 +393,7 @@ async function upload(files) {
   const fd = new FormData(); files.forEach((f) => fd.append("file", f));
   try {
     const { job_id } = await api("/api/upload", { method: "POST", body: fd });
-    state.job = job_id; show("wipe"); setHasJob(true);
+    state.job = job_id; state.seedList = true; clearWho(); show("wipe"); setHasJob(true);
     try { sessionStorage.setItem(JOB_KEY, job_id); } catch {}
     await pollIngest();
   } catch (e) { setStatus("s1status", e.message, "err"); }
@@ -439,7 +439,11 @@ function renderIngest(j) {
   );
   renderReview(j.review);
   show("s2"); setStep(2); zonesOnIngest();
-  if (!$("drivers").value.trim()) generateList();
+  state.ingestSeq = (state.ingestSeq || 0) + 1;
+  if (state.seedList) {      // só na abertura da lista: depois disso, o campo é do operador
+    state.seedList = false;
+    zonesReady.then(() => { if (!$("drivers").value.trim() && !zonesAlone()) generateList(); });
+  }
   updatePlan();
 }
 
@@ -579,7 +583,7 @@ function parseDrivers() {
   });
 }
 // Telefones por nome, lidos da lista atual (vale também para um resultado restaurado).
-const phoneByLabel = () => Object.fromEntries(parseDrivers().filter((d) => d.phone).map((d) => [d.label, d.phone]));
+const phoneByLabel = () => Object.fromEntries([...Object.values(loadWho()).map((w) => [w.name, w.phone]), ...parseDrivers().map((d) => [d.label, d.phone])].filter(([, p]) => p).map(([l, p]) => [l, phoneOf(p) || p]));
 const waUrl = (phone, text) => `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
 // Tolerância por entrega, em minutos inteiros (0 a 30).
 const defaultToleranceMin = () => Math.round((state.cfg.delivery_tolerance_seconds ?? 60) / 60);
@@ -663,6 +667,7 @@ function updatePlan() {
     $("plan").classList.add("warn");
   }
   $("solve").disabled = (!d.length && !zonesAlone()) || !state.okCount || bad.length > 0 || $("solve").dataset.busy === "1";
+  if (typeof zSplitSoon === "function") zSplitSoon();
   if (!$("solve").classList.contains("armed")) $("solve").textContent = state.result ? "Recalcular rotas" : "Calcular rotas";
 }
 // Dá para calcular sem nenhum entregador quando há zonas desenhadas e eles não são exigidos.
@@ -683,7 +688,7 @@ async function awaitResult() {
     if (j.state === "erro") throw new Error(j.error);
     if (j.state === "pronto") break;
   }
-  renderResult(await api(`/api/jobs/${state.job}/result`));
+  renderResult(await fetchResult());
 }
 
 // Recalcular troca as rotas: as marcações de "copiado" deixam de valer. Se já houver envios, pede confirmação.
@@ -739,6 +744,43 @@ async function solve() {
     clearInterval(timer); $("empty-busy").hidden = true; btn.dataset.busy = ""; updatePlan();
     ["s2status", "empty-busy"].forEach((id) => $(id).removeAttribute("aria-live"));
   }
+}
+
+// ---- "Quem leva?": o nome vai ao servidor; o telefone fica só no navegador. Vale também ao recalcular a mesma lista.
+const WHO_KEY = "distribuidor.quem.v1";
+function loadWho() { try { return JSON.parse(sessionStorage.getItem(WHO_KEY)) || {}; } catch { return {}; } }
+function saveWho(w) { try { sessionStorage.setItem(WHO_KEY, JSON.stringify(w)); } catch {} }
+function clearWho() { try { sessionStorage.removeItem(WHO_KEY); } catch {} }
+const routeName = (d) => d.route_name || d.label;
+async function fetchResult() {
+  let r = await api(`/api/jobs/${state.job}/result`);
+  const who = loadWho(), pend = r.drivers.filter((d) => d.assignable && d.unassigned && who[routeName(d)]);
+  for (const d of pend) await post(`/api/jobs/${state.job}/quem`, { driver: d.index, name: who[routeName(d)].name }).catch(() => {});
+  if (pend.length) r = await api(`/api/jobs/${state.job}/result`);
+  return r;
+}
+function whoForm(d) {
+  const saved = loadWho()[routeName(d)], id = `who-${d.index}`;
+  const input = el("input", { id, type: "text", maxlength: "80", placeholder: "Nome; telefone (opcional)", autocomplete: "off" });
+  input.value = d.unassigned ? "" : [d.label, saved?.phone].filter(Boolean).join("; ");
+  const err = el("span", { class: "err", role: "alert", hidden: "" });
+  const form = el("form", { class: "whoform" }, el("label", { for: id }, "Quem leva?"), input, el("button", { type: "submit", class: "ghost" }, "Definir"), err);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const [name, ...rest] = input.value.split(";").map((s) => s.trim());
+    const phone = rest.find((p) => phoneOf(p)) || "";
+    try { await post(`/api/jobs/${state.job}/quem`, { driver: d.index, name }); }
+    catch (x) { err.textContent = x.message; err.hidden = false; return; }
+    const who = loadWho();
+    if (name) who[routeName(d)] = { name, phone }; else delete who[routeName(d)];
+    saveWho(who);
+    const keep = state.sent.map((x) => ({ ...x }));
+    renderResult(await fetchResult(), { keepScroll: true });
+    state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
+    announce(name ? `${name} leva a rota ${routeName(d)}` : `Rota ${routeName(d)} voltou a ficar sem entregador`);
+    $(id)?.focus({ preventScroll: true });
+  });
+  return form;
 }
 
 // ------------------------------------------------------------------ etapa 3: resultado
@@ -1006,7 +1048,7 @@ function renderResult(r, opts = {}) {
     ...((r.traffic || 1) > 1 ? [`deslocamento das motos com +${Math.round((r.traffic - 1) * 100)}% de trânsito`] : []),
     `${pct(r.zone_purity)} das paradas ficam na zona principal do entregador`,
   ];
-  const leftover = dr.find((d) => d.unassigned && !zones.some((z) => z.name === d.group));   // sobra sem ninguém livre
+  const leftover = dr.find((d) => d.leftover);   // sobra sem ninguém livre
   const outside = n - eq.length, zoneRoutes = dr.filter((d) => d.group && d !== leftover).length;
   const outsideDriver = (d) => !!d.group || d.mode === "pe";
   const plate = (d) => { const k = dr.indexOf(d); return el("span", { class: "swatch mini", style: `background:${color(k)}`, title: d.label }, String(k + 1)); };
@@ -1034,17 +1076,22 @@ function renderResult(r, opts = {}) {
         const ds = dr.filter((d) => d.group === z.name);
         return el("li", {}, el("span", { class: "plates" }, ...ds.map(plate)),
           el("span", {}, el("strong", {}, z.name), ` · ${z.deliveries} entrega${z.deliveries === 1 ? "" : "s"} · ${z.profile === "pe" ? "a pé" : "moto"}`,
-            !ds.length ? " · sem entregas hoje" : z.unassigned ? ` · sem entregador · ~${fmtMin(ds[0].total_min)}` : ` · ${fmtRange(ds.map((d) => d.total_min), fmtMin)} por entregador`,
+            !ds.length ? " · sem entregas hoje" : z.unassigned ? ` · ${ds[0].unassigned ? "sem entregador" : ds[0].label} · ~${fmtMin(ds[0].total_min)}` : ` · ${fmtRange(ds.map((d) => d.total_min), fmtMin)} por entregador`,
             z.near_border ? ` · ${z.near_border} parada${z.near_border === 1 ? "" : "s"} a até 80 m do contorno (dentro ou fora): confira o lado` : ""));
       }),
       ...(leftover ? [el("li", {}, el("span", { class: "plates" }, plate(leftover)),
-        el("span", {}, el("strong", {}, leftover.label), ` · ${leftover.deliveries} entrega${leftover.deliveries === 1 ? "" : "s"} · sem entregador · ~${fmtMin(leftover.total_min)}`))] : []),
+        el("span", {}, el("strong", {}, routeName(leftover)), ` · ${leftover.deliveries} entrega${leftover.deliveries === 1 ? "" : "s"} · ${leftover.unassigned ? "sem entregador" : leftover.label} · ~${fmtMin(leftover.total_min)}`))] : []),
       ...(walker ? [el("li", {}, el("span", { class: "plates" }, plate(walker)),
         el("span", {}, el("strong", {}, walker.label), ` · ${walker.deliveries} entrega${walker.deliveries === 1 ? "" : "s"} em ${walker.count} parada${walker.count === 1 ? "" : "s"} · a pé · ~${fmtMin(walker.total_min)} · ~${Math.round(walker.km)} km`))] : []))] : []),
     ...(() => {
+      // rota de moto que não cabe num turno: dito com todas as letras, antes dos outros avisos
+      const max = r.route_max_hours || 10;
+      const long = dr.filter((d) => d.mode === "moto" && d.total_min > max * 60).map((d) => el("p", { class: "alert-line" }, icon("alert"), " ",
+        `A rota ${d.leftover ? routeName(d) : d.label} tem ${d.deliveries} entregas e leva cerca de ${fmtMin(d.total_min)}: não cabe num turno de ${max} h. `
+        + (d.leftover ? "Acrescente entregadores ou desenhe zonas para dividir o que ficou de fora." : "Coloque mais entregadores nela.")));
       const alerts = [...(r.pedestrian?.warning ? [r.pedestrian.warning] : []), ...zones.filter((z) => z.warning).map((z) => `${z.name}: ${z.warning}`), ...(r.zone_warnings || [])];
-      if (alerts.length > 1) return [el("details", { class: "alerts" }, el("summary", {}, icon("alert"), ` ${alerts.length} avisos sobre as zonas`, icon("chevron")), ...alerts.map((w) => el("p", { class: "alert-line" }, w)))];
-      return alerts.map((w) => el("p", { class: "alert-line" }, icon("alert"), " ", w));
+      if (alerts.length > 1) return [...long, el("details", { class: "alerts" }, el("summary", {}, icon("alert"), ` ${alerts.length} avisos sobre as zonas`, icon("chevron")), ...alerts.map((w) => el("p", { class: "alert-line" }, w)))];
+      return [...long, ...alerts.map((w) => el("p", { class: "alert-line" }, icon("alert"), " ", w))];
     })(),
     ...(eq.length > 1 ? [el("p", { class: `verdict ${verdictKind}` }, verdictKind === "ok" ? icon("check") : icon("alert"), " ",
       `Rotas ${outside ? "livres " : ""}${verdictWord}` + (kmOut ? `, mas o km passou da margem de ±${Math.round(kt * 100)}%` : "") +
@@ -1098,12 +1145,13 @@ function renderResult(r, opts = {}) {
     const zoneTxt = d.unassigned ? "sem entregador" : d.group ? d.group : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
     const head = el("div", { class: "dhead" },
       el("span", { class: "swatch", style: `background:${color(i)}` }, String(i + 1)),
-      el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado"))),
+      el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado")),
+        ...(r.has_pages && d.deliveries ? [el("span", { class: "envs" }, `Envelopes ${d.stamp} ${d.stamp_range[0]}${d.stamp_range[1] > d.stamp_range[0] ? `–${d.stamp_range[1]}` : ""} de ${d.stamp_range[2]}`)] : [])),
       el("div", { class: "dnums" }, el("span", {}, `${d.count} paradas · ${d.deliveries} entregas`), el("span", {}, fmtMin(d.total_min)), el("span", {}, `${Math.round(d.km)} km`)),
       el("div", { class: "bar" + (outsideDriver(d) ? " hatch" : ""), role: "img", "aria-label": `${d.label}: ${CRIT[by]} em relação à maior rota livre, ${Math.round((metric(d) / maxM) * 100)}%${outsideDriver(d) ? " (fora do equilíbrio das livres)" : ""}`, style: `--bar:${color(i)}` }, el("i", { style: `width:${Math.min(100, (metric(d) / maxM) * 100)}%` })),
       el("div", { class: "dact" }, copyRoute, copyLinks, more),
     );
-    const row = el("article", { class: "driver" + (outsideDriver(d) ? " outside" : ""), "data-i": String(i), style: `--d:${i}` }, head, body);
+    const row = el("article", { class: "driver" + (outsideDriver(d) ? " outside" : ""), "data-i": String(i), style: `--d:${i}` }, head, ...(d.assignable ? [whoForm(d)] : []), body);
     head.addEventListener("mouseenter", () => highlight(i)); head.addEventListener("mouseleave", () => highlight(null));
     head.addEventListener("focusin", () => highlight(i)); head.addEventListener("focusout", () => highlight(null));
     box.append(row);
@@ -1146,8 +1194,15 @@ async function startMove(s, sel) {
     ? `Entre as rotas livres: tempo ${rangeTxt(free.map((x) => x.total_min), fmtMin)} → ${rangeTxt(freeAfter.map((x) => x.total_min), fmtMin)} · entregas ${rangeTxt(free.map((x) => x.deliveries), String)} → ${rangeTxt(freeAfter.map((x) => x.deliveries), String)}.`
     : "Nenhuma das duas é uma rota livre: as faixas de equilíbrio das livres não mudam.";
   const marked = [pv.from, pv.to].filter((k) => state.sent[k] && (state.sent[k].rota || state.sent[k].links)).map((k) => dr.find((x) => x.index === k).label);
-  $("move-warn").hidden = !marked.length;
-  $("move-warn").textContent = marked.length ? `${marked.join(" e ")} já ${marked.length > 1 ? "estão marcados" : "está marcado"} como enviado${marked.length > 1 ? "s" : ""}: a rota muda e a marca será desfeita.` : "";
+  // a contagem é por nome no envelope: mudam os números de todas as rotas que o dividem com uma das duas
+  const stamps = [pv.from, pv.to].map((k) => dr.find((x) => x.index === k).stamp);
+  const renum = state.result.has_pages ? dr.filter((x) => stamps.includes(x.stamp)).map((x) => x.label) : [];
+  const warn = [
+    ...(marked.length ? [`${marked.join(" e ")} já ${marked.length > 1 ? "estão marcados" : "está marcado"} como enviado${marked.length > 1 ? "s" : ""}: a rota muda e a marca será desfeita.`] : []),
+    ...(renum.length ? [`Os números dos envelopes mudam em: ${renum.join(", ")}. Se já imprimiu essas intimações, imprima de novo.`] : []),
+  ];
+  $("move-warn").hidden = !warn.length;
+  $("move-warn").textContent = warn.join(" ");
   const dlg = $("move-dialog"); dlg._move = { pv, marked };
   dlg.showModal(); $("move-go").focus();
 }
@@ -1156,7 +1211,7 @@ async function commitMove(pv, marked) {
   keep[pv.from] = { rota: false, links: false }; keep[pv.to] = { rota: false, links: false };
   try { await post(`/api/jobs/${state.job}/move`, { stop: pv.stop, to: pv.to, preview: false }); }
   catch (e) { $("sent-last").textContent = e.message; announce(e.message); return; }
-  const r = await api(`/api/jobs/${state.job}/result`);
+  const r = await fetchResult();
   renderResult(r, { keepScroll: true });
   state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
   [pv.from, pv.to].forEach((k) => document.querySelector(`.driver[data-i="${k}"] .dtoggle`)?.click());
@@ -1190,7 +1245,8 @@ function nextMessage() {
 function updateSendbar() {
   const n = state.sent.length, done = state.sent.filter((s) => s.rota && s.links).length, nx = nextMessage();
   const msgs = state.sent.reduce((a, s) => a + s.rota + s.links, 0);
-  $("sent-count").textContent = done === n ? `Tudo enviado: rota e links dos ${n} entregadores` : `${done} de ${n} entregadores com rota e links enviados`;
+  const who_ = state.result.drivers.some((d) => d.unassigned) ? "rotas" : "entregadores";
+  $("sent-count").textContent = done === n ? `Tudo enviado: rota e links ${who_ === "rotas" ? "das" : "dos"} ${n} ${who_}` : `${done} de ${n} ${who_} com rota e links enviados`;
   $("sendbar").classList.toggle("all-done", n > 0 && done === n);
   document.querySelector(".s3-end .hint").textContent = n > 0 && done === n
     ? "Tudo enviado. Se quiser, apague a lista, os nomes e os endereços da memória deste computador."
@@ -1407,7 +1463,7 @@ async function wipe() {
   await api(`/api/jobs/${state.job}`, { method: "DELETE" }).catch(() => {});
   state.job = null; state.okCount = 0; state.result = null; state.texts = []; state.sent = [];
   try { sessionStorage.removeItem(JOB_KEY); } catch {}
-  clearSent();
+  clearSent(); clearWho();
   state.routes.forEach((o) => o.layers.forEach((l) => l.remove())); state.routes = [];
   resetPanels(); show("wipe", false); setHasJob(false); state.lastDiscard = null; zonesOnIngest();
   setStatus("s1status", "Pronto: lista, nomes, endereços e rotas foram apagados da memória. O elenco salvo neste navegador não foi tocado.", "ok");

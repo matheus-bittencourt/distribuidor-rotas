@@ -221,6 +221,12 @@ details.why > summary::-webkit-details-marker { display: none; }
 .dtoggle svg { transition: transform .2s; }
 .dtoggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 .dname .zone { display: block; color: var(--muted); font-size: .9375rem; margin-top: -.25rem; }
+.dname .envs { display: block; font-size: .9375rem; font-weight: 600; }
+.whoform { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .5rem; }
+.whoform label { flex-basis: 100%; font-weight: 600; margin: 0; }
+.whoform input { flex: 1 1 10rem; min-width: 0; width: auto; min-height: var(--tap); }
+.whoform button { min-height: var(--tap); }
+.whoform .err { flex-basis: 100%; }
 .dnums { grid-column: 3; display: flex; flex-wrap: wrap; gap: .1rem 1rem; font: 700 1.0625rem/1.3 var(--font-head); justify-content: flex-end; }
 .bar { grid-column: 2 / -1; height: .625rem; background: var(--field); border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
 /* o único movimento por conta própria: ao chegar o resultado, as barras de carga crescem da esquerda, uma após a outra */
