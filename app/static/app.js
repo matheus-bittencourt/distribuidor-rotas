@@ -95,7 +95,7 @@ function savePrefs() {
   try {
     localStorage.setItem(PREF_KEY, JSON.stringify({
       drivers: $("drivers").value, n: $("n-drivers").value, by: $("balance-by").value,
-      balance: $("balance").value, zone: $("zone").value, depot: $("depot").value, v: 4, kmtol: $("km-tol").value, ped: $("ped-on").checked, pedstart: $("ped-start").value.trim(), traffic: $("traffic").value,
+      balance: $("balance").value, zone: $("zone").value, depot: $("depot").value, v: 4, kmtol: $("km-tol").value, ped: $("ped-on").checked, traffic: $("traffic").value,
       tol: toleranceMin() === defaultToleranceMin() ? null : $("tolerance").value,
     }));
     show("saved-note");
@@ -133,7 +133,7 @@ async function init() {
   const p = loadPrefs();
   $("depot").value = p.depot || state.cfg.default_depot;
   $("ped-field").hidden = state.cfg.pedestrian === false;
-  $("ped-on").checked = p.ped !== false; $("ped-start").value = p.pedstart || ""; $("traffic").value = ["1", "1.2", "1.4"].includes(p.traffic) ? p.traffic : "1";
+  $("ped-on").checked = p.ped !== false; $("traffic").value = ["1", "1.2", "1.4"].includes(p.traffic) ? p.traffic : "1";
   if (p.drivers) { $("drivers").value = p.drivers; show("saved-note"); }
   if (p.n) $("n-drivers").value = p.n;
   const fresh = p.v === 4;   // ajustes de divisão antigos (outra escala) não valem mais
@@ -149,7 +149,7 @@ async function init() {
     : `PDF de intimações é lido pelo modelo fixo. Outros PDFs e texto livre são lidos com ${state.cfg.llm}.`;
 
   ["balance", "zone", "balance-by"].forEach((id) => $(id).addEventListener("input", () => { state.fromPrefs = false; }));
-  ["balance", "zone", "balance-by", "drivers", "depot", "tolerance", "km-tol", "ped-on", "ped-start", "traffic"].forEach((id) => $(id).addEventListener("input", updatePlan));
+  ["balance", "zone", "balance-by", "drivers", "depot", "tolerance", "km-tol", "ped-on", "traffic"].forEach((id) => $(id).addEventListener("input", updatePlan));
   $("drivers").addEventListener("change", refreshPhones);
   // menu "Mais" fecha ao clicar fora ou com Esc
   document.addEventListener("click", (e) => document.querySelectorAll("details.more[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; }));
@@ -198,7 +198,7 @@ async function init() {
   if (saved) await restore(saved);
   guideInit();
   mapInit();
-  zonesInit();
+  zonesInit(p.pedstart);
 }
 
 // ------------------------------------------------------------------ tutorial "Como usar"
@@ -652,7 +652,7 @@ function updatePlan() {
   const stops = state.okCount ? `${state.okCount} entregas` : "entregas";
   const idle = state.okCount && d.length > state.okCount ? d.length - state.okCount : 0;
   $("plan").textContent = !state.okCount ? "Nenhuma entrega localizada ainda: resolva os endereços para revisar."
-    : !d.length ? "Informe pelo menos um entregador."
+    : !d.length ? (zonesAlone() ? `${stops} divididas pelas zonas, sem entregadores definidos: cada zona vira uma rota.` : "Informe pelo menos um entregador.")
     : `${stops} para ${d.length} entregador${d.length > 1 ? "es" : ""} · ${preset ? preset.label.toLowerCase() : `igualando ${BY_LABEL[by]} (${pct(b)})`} · ${tol} min de folga por entrega.`
       + (idle ? ` Mais entregadores que entregas: ${idle} ficaria${idle > 1 ? "m" : ""} sem rota.` : "");
   $("plan").classList.toggle("warn", !!idle);
@@ -661,9 +661,11 @@ function updatePlan() {
     $("plan").textContent = `A zona "${bad[0]}" ainda não tem entregador${bad.length > 1 ? ` (e mais ${bad.length - 1})` : ""}: escolha quem atende nela ou remova a zona.`;
     $("plan").classList.add("warn");
   }
-  $("solve").disabled = !d.length || !state.okCount || bad.length > 0 || $("solve").dataset.busy === "1";
+  $("solve").disabled = (!d.length && !zonesAlone()) || !state.okCount || bad.length > 0 || $("solve").dataset.busy === "1";
   if (!$("solve").classList.contains("armed")) $("solve").textContent = state.result ? "Recalcular rotas" : "Calcular rotas";
 }
+// Dá para calcular sem nenhum entregador quando há zonas desenhadas e eles não são exigidos.
+const zonesAlone = () => typeof Z !== "undefined" && Z.list.length > 0 && !Z.require;
 function addMe() {
   if (!navigator.geolocation) return setStatus("s2status", "Este navegador não oferece localização.", "err");
   navigator.geolocation.getCurrentPosition((p) => {
@@ -701,7 +703,7 @@ function solveClick() {
 
 async function solve() {
   const drivers = parseDrivers();
-  if (!drivers.length) return setStatus("s2status", "Informe pelo menos um entregador.", "err");
+  if (!drivers.length && !zonesAlone()) return setStatus("s2status", "Informe pelo menos um entregador.", "err");
   savePrefs(); setStep(2);
   const btn = $("solve"); btn.dataset.busy = "1"; btn.disabled = true; show("s3", false);
   document.body.classList.remove("has-result"); placeGuide();
@@ -720,8 +722,8 @@ async function solve() {
       depot: { address: $("depot").value.trim() }, drivers: drivers.map(({ label, start }) => ({ label, start })), balance: parseFloat($("balance").value),
       balance_by: $("balance-by").value, zone_weight: parseFloat($("zone").value),
       tolerance_seconds: toleranceMin() * 60, km_tolerance: kmTolerance(), traffic: parseFloat($("traffic").value) || 1,
-      pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: { address: $("ped-start").value.trim() } },
-      zones: zonesPayload(),
+      pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: zStartPayload(Z.centro) },
+      zones: zonesPayload(), require_drivers: Z.require,
     });
     try {   // lembra com qual predefinição este cálculo foi feito (para o veredito e para um recarregamento)
       const m = JSON.parse(sessionStorage.getItem(PRESET_KEY) || "{}");
@@ -748,7 +750,7 @@ function routeText(d, depotAddr) {
     if (s.n_deliveries > 1) { lines.push(`${s.order}. ${s.n_deliveries} entregas neste endereço:`); s.deliveries.forEach((x) => lines.push(`   • ${one(x)}`)); }
     else lines.push(`${s.order}. ${one(s)}`);
   });
-  lines.push("", `Chegada: ${depotAddr || "ponto de chegada"}`, "", "Os links do Maps seguem na próxima mensagem.");
+  lines.push("", d.mode === "pe" ? "A rota termina na última entrega." : `Chegada: ${depotAddr || "ponto de chegada"}`, "", "Os links do Maps seguem na próxima mensagem.");
   return lines.join("\n");
 }
 function linksText(d) {
@@ -880,7 +882,7 @@ function sheetFor(d, r) {
     el("h1", {}, `Rota — ${d.label}`),
     el("p", { class: "meta" }, `${today} · ${d.count} paradas · ${d.deliveries} entregas · ~${fmtMin(d.total_min)} · ~${Math.round(d.km)} km`),
     el("p", { class: "meta" }, d.mode === "pe"
-      ? `A pé · Saída e chegada: ${d.start.address || `${d.start.lat.toFixed(5)}, ${d.start.lon.toFixed(5)}`}`
+      ? `A pé · Partida: ${d.start.address || `${d.start.lat.toFixed(5)}, ${d.start.lon.toFixed(5)}`} · Termina na última entrega`
       : ownStart(d, r)
       ? `Partida: ${d.start.address || `${d.start.lat.toFixed(5)}, ${d.start.lon.toFixed(5)}`} · Chegada: ${r.depot.address || "ponto padrão"}`
       : `Partida e chegada: ${r.depot.address || "ponto padrão"}`),
@@ -901,7 +903,7 @@ function summarySheet(r) {
       line("Km somados", `${Math.round(sum(dr.map((d) => d.km)))} km`),
       line("Tempo somado de todas as rotas", fmtMin(sum(dr.map((d) => d.total_min)))),
       line("Rotas livres (equilíbrio)", `${free.length}: entregas ${fr(free.map((d) => d.deliveries), String)} · tempo ${fr(free.map((d) => d.total_min), fmtMin)} · km ${fr(free.map((d) => d.km), Math.round)}`),
-      ...(r.zones || []).map((z) => line(`Zona ${z.name}`, `${z.deliveries} entregas · ${z.drivers.length} entregador${z.drivers.length === 1 ? "" : "es"} · ${z.profile === "pe" ? "a pé" : "moto"}`)),
+      ...(r.zones || []).map((z) => line(`Zona ${z.name}`, `${z.deliveries} entregas · ${z.unassigned ? "sem entregador definido" : `${z.drivers.length} entregador${z.drivers.length === 1 ? "" : "es"}`} · ${z.profile === "pe" ? "a pé" : "moto"}`)),
       ...(dr.some((d) => d.mode === "pe" && !d.group) ? [line("Entregador a pé (Centro)", `${dr.find((d) => d.mode === "pe" && !d.group).deliveries} entregas`)] : []),
       line("Posições aproximadas", `${approx} de ${all.length} paradas (só a rua foi localizada)`),
       line("Entregas de fora das rotas", `${r.unrouted.length} para revisar`),
@@ -987,7 +989,8 @@ function renderResult(r, opts = {}) {
     ...((r.traffic || 1) > 1 ? [`deslocamento das motos com +${Math.round((r.traffic - 1) * 100)}% de trânsito`] : []),
     `${pct(r.zone_purity)} das paradas ficam na zona principal do entregador`,
   ];
-  const outside = n - eq.length, zoneRoutes = dr.filter((d) => d.group).length;
+  const leftover = dr.find((d) => d.unassigned && !zones.some((z) => z.name === d.group));   // sobra sem ninguém livre
+  const outside = n - eq.length, zoneRoutes = dr.filter((d) => d.group && d !== leftover).length;
   const outsideDriver = (d) => !!d.group || d.mode === "pe";
   const plate = (d) => { const k = dr.indexOf(d); return el("span", { class: "swatch mini", style: `background:${color(k)}`, title: d.label }, String(k + 1)); };
   const multi = all.filter((s) => s.n_deliveries > 1).length;
@@ -999,22 +1002,25 @@ function renderResult(r, opts = {}) {
   const reviewBtn = el("button", { class: "link", onclick: () => $("review-card").scrollIntoView({ behavior: "smooth", block: "start" }) }, "Revisar endereços");
   $("summary").replaceChildren(
     el("p", { class: "headline" }, `${n} rota${n > 1 ? "s" : ""} pront${n > 1 ? "as" : "a"}`
-      + (outside ? ` (${[`${eq.length} livre${eq.length === 1 ? "" : "s"}`, ...(zoneRoutes ? [`${zoneRoutes} de zona`] : []), ...(walker ? ["1 a pé"] : [])].join(" + ")})` : "")
+      + (outside ? ` (${[...(eq.length ? [`${eq.length} livre${eq.length === 1 ? "" : "s"}`] : []), ...(zoneRoutes ? [`${zoneRoutes} de zona`] : []), ...(leftover ? ["1 fora das zonas"] : []), ...(walker ? ["1 a pé"] : [])].join(" + ")})` : "")
       + ` · ${r.deliveries} entregas em ${total} paradas`),
-    el("dl", { class: "ranges" },
+    ...(!eq.length ? [] : [el("dl", { class: "ranges" },
       el("div", {}, el("dt", {}, "Entregas"), el("dd", {}, range(eq.map((d) => d.deliveries)))),
       el("div", {}, el("dt", {}, "Tempo"), el("dd", {}, fmtRange(times, fmtMin))),
       el("div", {}, el("dt", {}, "Km"), el("dd", {}, `${fmtRange(kms, Math.round)} km`)),
       el("div", {}, el("dt", {}, "Paradas"), el("dd", {}, range(counts))),
-    ),
-    ...(outside ? [el("p", { class: "ranges-cap" }, `Faixas e veredito: só as ${eq.length} rotas livres. O que está fora do equilíbrio aparece abaixo.`)] : []),
+    )]),
+    ...(outside && eq.length ? [el("p", { class: "ranges-cap" }, `Faixas e veredito: só as ${eq.length} rotas livres. O que está fora do equilíbrio aparece abaixo.`)] : []),
     ...(outside ? [el("ul", { class: "outside" },
       ...zones.map((z) => {
         const ds = dr.filter((d) => d.group === z.name);
         return el("li", {}, el("span", { class: "plates" }, ...ds.map(plate)),
-          el("span", {}, el("strong", {}, z.name), ` · ${z.deliveries} entrega${z.deliveries === 1 ? "" : "s"} · ${z.profile === "pe" ? "a pé" : "moto"} · ${fmtRange(ds.map((d) => d.total_min), fmtMin)} por entregador`,
+          el("span", {}, el("strong", {}, z.name), ` · ${z.deliveries} entrega${z.deliveries === 1 ? "" : "s"} · ${z.profile === "pe" ? "a pé" : "moto"}`,
+            !ds.length ? " · sem entregas hoje" : z.unassigned ? ` · sem entregador · ~${fmtMin(ds[0].total_min)}` : ` · ${fmtRange(ds.map((d) => d.total_min), fmtMin)} por entregador`,
             z.near_border ? ` · ${z.near_border} parada${z.near_border === 1 ? "" : "s"} a até 80 m do contorno (dentro ou fora): confira o lado` : ""));
       }),
+      ...(leftover ? [el("li", {}, el("span", { class: "plates" }, plate(leftover)),
+        el("span", {}, el("strong", {}, leftover.label), ` · ${leftover.deliveries} entrega${leftover.deliveries === 1 ? "" : "s"} · sem entregador · ~${fmtMin(leftover.total_min)}`))] : []),
       ...(walker ? [el("li", {}, el("span", { class: "plates" }, plate(walker)),
         el("span", {}, el("strong", {}, walker.label), ` · ${walker.deliveries} entrega${walker.deliveries === 1 ? "" : "s"} em ${walker.count} parada${walker.count === 1 ? "" : "s"} · a pé · ~${fmtMin(walker.total_min)} · ~${Math.round(walker.km)} km`))] : []))] : []),
     ...(() => {
@@ -1035,7 +1041,7 @@ function renderResult(r, opts = {}) {
     + (byStreet ? "Linhas seguem as ruas." : "Linhas retas, não as ruas.") + (walker ? " Contorno tracejado = zona do entregador a pé." : "") + ((r.zones || []).length ? " Contornos coloridos = zonas que você desenhou." : "");
   $("csv-all").href = `/api/jobs/${state.job}/export.csv`;
   $("pdf-all").href = `/api/jobs/${state.job}/paginas.pdf`; $("pdf-all").hidden = !r.has_pages;
-  state.texts = dr.map((d) => ({ rota: routeText(d, d.mode === "pe" ? d.end.address || "ponto de saída" : r.depot.address), links: linksText(d) }));
+  state.texts = dr.map((d) => ({ rota: routeText(d, r.depot.address), links: linksText(d) }));
   state.result = r; state.sig = resultSig(r); state.lastCopy = null; state.phones = phoneByLabel();
   const resumed = loadSent(r);
   state.sent = resumed || dr.map(() => ({ rota: false, links: false }));
@@ -1069,7 +1075,7 @@ function renderResult(r, opts = {}) {
         ...(r.has_pages ? [el("a", { href: `/api/jobs/${state.job}/paginas.pdf?driver=${d.index}`, target: "_blank", rel: "noopener", onclick: () => (more.open = false) },
           icon("print"), " Intimações desta rota (PDF, nova aba)")] : []),
         el("a", { href: `/api/jobs/${state.job}/export.csv?driver=${d.index}`, onclick: () => (more.open = false) }, icon("download"), " CSV desta rota")));
-    const zoneTxt = d.group ? d.group : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
+    const zoneTxt = d.unassigned ? "sem entregador" : d.group ? d.group : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
     const head = el("div", { class: "dhead" },
       el("span", { class: "swatch", style: `background:${color(i)}` }, String(i + 1)),
       el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado"))),
@@ -1349,7 +1355,7 @@ function drawMap(r) {
         .bindTooltip(`${d.label}: primeira parada`).addTo(state.map);
       layers.push(pin);
     }
-    const start = L.circleMarker(pts[0], { radius: 8, color: "#000", fillColor: c, fillOpacity: 1, weight: 2 }).bindTooltip(`${d.mode === "pe" ? "Saída e chegada" : "Partida"}: ${d.label}`).addTo(state.map);
+    const start = L.circleMarker(pts[0], { radius: 8, color: "#000", fillColor: c, fillOpacity: 1, weight: 2 }).bindTooltip(`Partida: ${d.label}`).addTo(state.map);
     layers.push(start);
     state.routes.push({ line, dots, layers, pts });
     all.push(...pts);

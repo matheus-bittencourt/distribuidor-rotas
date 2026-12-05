@@ -81,8 +81,8 @@ def test_zone_deliveries_all_go_to_the_walker():
     motos = [d for d in res["drivers"] if d["mode"] == "moto"]
     assert len(motos) == 2 and sum(d["count"] for d in motos) == len(OUTSIDE)    # o a pé é um a mais
     assert not {s["code"] for d in motos for s in d["stops"]} & {s["code"] for s in w["stops"]}
-    # sai e volta ao ponto dele, dentro da zona; links no modo "a pé"
-    assert (w["start"]["lat"], w["start"]["lon"]) == (w["end"]["lat"], w["end"]["lon"])
+    # sai do ponto dele, dentro da zona, e acaba na última entrega; links no modo "a pé"
+    assert (w["end"]["lat"], w["end"]["lon"]) == (w["stops"][-1]["lat"], w["stops"][-1]["lon"])
     assert pedestrian.inside(np.array([[w["start"]["lat"], w["start"]["lon"]]]))[0]
     for link in w["links"]:
         assert parse_qs(urlparse(link["url"]).query)["travelmode"] == ["walking"]

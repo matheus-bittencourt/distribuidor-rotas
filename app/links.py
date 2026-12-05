@@ -19,14 +19,15 @@ def _fmt(p: Point) -> str:
 
 
 def build_links(
-    stops: list[Point], depot: Point, start: Point | None = None, per_link: int = 9, mode: str = "driving",
+    stops: list[Point], depot: Point | None, start: Point | None = None, per_link: int = 9, mode: str = "driving",
 ) -> list[dict]:
-    """stops em ordem de visita; o último destino é sempre o ponto final fixo (`depot`).
+    """stops em ordem de visita; o último destino é o ponto final fixo (`depot`) ou, com `depot=None`, a
+    última parada (rota a pé, que não volta).
 
     Cada link cobre até per_link + 1 paradas (per_link intermediárias + o destino do trecho).
     Devolve [{url, first, last, count}] com índices (1-based) das paradas cobertas.
     """
-    seq: list[Point] = [*stops, depot]
+    seq: list[Point] = [*stops, depot] if depot is not None else list(stops)
     links, origin, i = [], start, 0
     step = per_link + 1
     while i < len(seq):
@@ -44,7 +45,7 @@ def build_links(
             "first": i + 1,
             "last": min(i + step, len(stops)),
             "count": len(chunk),
-            "ends_at_depot": is_last,
+            "ends_at_depot": is_last and depot is not None,
         })
         origin = dest
         i += step

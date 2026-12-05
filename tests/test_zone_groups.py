@@ -56,13 +56,13 @@ def test_dois_entregadores_na_mesma_zona_dividem_so_ela():
     assert a["group"] == b["group"] == "Leste" and _codes(c) == {"B5"}
 
 
-def test_zona_a_pe_usa_rota_de_pedestre_e_volta_ao_ponto_dela():
+def test_zona_a_pe_usa_rota_de_pedestre_e_sai_do_ponto_dela():
     jid = _job_with(OUTSIDE)
     res = _solve(jid, [{"name": "Leste a pé", "polygon": LESTE, "profile": "pe", "drivers": [1],
                         "start": {"lat": -30.0300, "lon": -51.1900}}])
     b = res["drivers"][1]
     assert b["mode"] == "pe" and _codes(b) == {"B0", "B1"}
-    assert (b["start"]["lat"], b["start"]["lon"]) == (b["end"]["lat"], b["end"]["lon"]) == (-30.03, -51.19)
+    assert (b["start"]["lat"], b["start"]["lon"]) == (-30.03, -51.19)
     for link in b["links"]:
         assert parse_qs(urlparse(link["url"]).query)["travelmode"] == ["walking"]
     assert res["drivers"][0]["mode"] == "moto"
@@ -106,7 +106,7 @@ def test_borda_da_zona_com_faixa():
 def test_validacoes():
     jid = _job_with(OUTSIDE)
     z = {"name": "Leste", "polygon": LESTE}
-    assert _solve(jid, [{**z, "drivers": []}]).status_code == 400                       # sem entregador
+    assert _solve(jid, [{**z, "drivers": []}], require_drivers=True).status_code == 400  # sem entregador, exigido
     assert _solve(jid, [{**z, "drivers": [7]}]).status_code == 400                      # entregador inexistente
     assert _solve(jid, [{**z, "drivers": [1]}, {**z, "name": "Outra", "drivers": [1]}]).status_code == 400   # repetido
     assert _solve(jid, [{"name": "x", "polygon": LESTE[:2], "drivers": [0]}]).status_code == 422             # < 3 pontos
@@ -114,7 +114,7 @@ def test_validacoes():
 
 def test_sem_entregador_livre_para_o_resto_da_erro_claro():
     jid = _job_with(OUTSIDE)
-    body = {"depot": {"address": ""}, "drivers": [{"label": "A"}], "time_limit": 5,
+    body = {"depot": {"address": ""}, "drivers": [{"label": "A"}], "time_limit": 5, "require_drivers": True,
             "zones": [{"name": "Leste", "polygon": LESTE, "drivers": [0]}]}
     client.post(f"/api/jobs/{jid}/solve", json=body)
     for _ in range(100):
@@ -149,7 +149,7 @@ def _saved(**kw):
 
 
 def test_zonas_salvas_voltam_iguais_e_o_poligono_nao_vira_retangulo():
-    assert client.get("/api/zonas").json() == {"zones": []}
+    assert client.get("/api/zonas").json()["zones"] == []
     z = _saved()
     assert client.put("/api/zonas", json={"zones": [z, _saved(name="A pé", profile="pe", start="Praça X", edge=40)]}).json() == {"saved": 2}
     got = client.get("/api/zonas").json()["zones"]
@@ -163,14 +163,14 @@ def test_zonas_salvas_validacao():
     assert client.put("/api/zonas", json={"zones": [_saved(poly=[[-30, -51], [-30, -50]])]}).status_code == 422   # < 3 pontos
     assert client.put("/api/zonas", json={"zones": [_saved(profile="bike")]}).status_code == 422
     assert client.put("/api/zonas", json={"zones": [_saved()] * 51}).status_code == 422
-    assert client.get("/api/zonas").json() == {"zones": []}                  # nada foi gravado pelos pedidos inválidos
+    assert client.get("/api/zonas").json()["zones"] == []                  # nada foi gravado pelos pedidos inválidos
 
 
 def test_arquivo_de_zonas_corrompido_nao_derruba_o_app():
     from app import zonestore
 
     zonestore.PATH.write_text("{isso nao e json", encoding="utf-8")
-    assert client.get("/api/zonas").json() == {"zones": []}
+    assert client.get("/api/zonas").json()["zones"] == []
     assert client.put("/api/zonas", json={"zones": [_saved()]}).status_code == 200   # e a próxima gravação conserta
     assert len(client.get("/api/zonas").json()["zones"]) == 1
 
