@@ -7,6 +7,8 @@ const ZCOLORS = ["#0f766e", "#b45309", "#1d4ed8", "#be185d", "#4d7c0f", "#7e22ce
 const zcolor = (i) => ZCOLORS[i % ZCOLORS.length];
 const Z = { list: [], centro: { start: "", start_lat: null, start_lon: null }, require: false, parity: false, rules: [], stops: [], map: null, layers: [], stopLayer: null, builtin: null, pts: [], job: null, draft: null, edit: null, editMarkers: [] };
 
+let zonesLoaded;
+const zonesReady = new Promise((ok) => (zonesLoaded = ok));      // as zonas salvas já chegaram
 const zClean = (v) => (Array.isArray(v) ? v : []).filter((z) => z && Array.isArray(z.poly) && z.poly.length >= 3).map((z) => ({
   name: String(z.name || ""), profile: z.profile === "pe" ? "pe" : "moto", labels: Array.isArray(z.labels) ? z.labels.map(String) : [],
   ...zStartOf(z), edge: Number(z.edge) || 0, parity_m: Number(z.parity_m ?? 60), poly: z.poly.map(([a, b]) => [+a, +b]),
@@ -347,6 +349,34 @@ async function zSides() {
   box.querySelector("details").open = open;
 }
 
+// ---- antes de calcular: quantas entregas caem em cada zona, no Centro e fora delas (o servidor conta)
+let zSplitTimer = null, zSplitKey = "";
+function zSplitSoon() { clearTimeout(zSplitTimer); zSplitTimer = setTimeout(zSplit, 600); }
+async function zSplit() {
+  const box = $("z-split");
+  if (!Z.list.length || !state.job || !state.okCount || !state.cfg) { zSplitKey = ""; box.hidden = true; return; }
+  const body = JSON.stringify({
+    depot: { address: "" }, drivers: parseDrivers().map(({ label }) => ({ label })), parity: Z.parity, side_rules: Z.rules,
+    pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false },
+    zones: zonesPayload().map((z) => ({ ...z, start: {} })),
+  });
+  const key = `${state.job}|${state.ingestSeq}|${body}`;
+  if (key === zSplitKey) return;
+  zSplitKey = key;
+  let p;
+  try { p = await api(`/api/jobs/${state.job}/previa`, { method: "POST", headers: { "Content-Type": "application/json" }, body }); }
+  catch { zSplitKey = ""; box.hidden = true; return; }
+  if (key !== zSplitKey) return;
+  const n = (k) => `${k} entrega${k === 1 ? "" : "s"}`;
+  const parts = [...p.zones.map((z) => `${z.name}: ${z.deliveries}${z.couriers ? "" : " (sem entregador)"}`),
+    ...(p.centro ? [`Centro a pé: ${p.centro}`] : []),
+    `fora das zonas: ${p.outside}${p.outside && !p.free_couriers ? " (sem ninguém)" : ""}`];
+  box.hidden = false;
+  box.replaceChildren(el("p", { class: "hint" }, `Divisão prevista · ${parts.join(" · ")}`),
+    ...(p.outside && !p.free_couriers && !Z.require ? [el("p", { class: "hint warnline" }, icon("alert"),
+      ` ${n(p.outside)} fora das zonas, sem ninguém para levar: ${p.outside > 1 ? "viram" : "vira"} uma rota só. Acrescente entregadores ou desenhe zonas para ${p.outside > 1 ? "elas" : "ela"}.`)] : []));
+}
+
 // ---- usado por app.js
 const zName = (z, i) => z.name.trim() || `Zona ${i + 1}`;
 function zonesPayload() {
@@ -359,6 +389,7 @@ function zonesPayload() {
 
 async function zonesInit(oldCentro) {
   await zLoad();
+  zonesLoaded();
   if (oldCentro && !Z.centro.start) { Z.centro.start = oldCentro; zSave(); }      // saída do Centro guardada pela versão anterior
   $("z-require").checked = Z.require;
   $("z-require").addEventListener("change", () => { Z.require = $("z-require").checked; zSave(); zRenderList(); });

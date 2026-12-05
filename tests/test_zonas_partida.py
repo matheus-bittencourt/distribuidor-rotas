@@ -99,3 +99,33 @@ def test_zonas_salvas_antigas_abrem_e_campos_novos_voltam():
     got["require"], got["centro"] = True, {"start": "Praça B", "start_lat": -30.03, "start_lon": -51.23}
     assert client.put("/api/zonas", json=got).status_code == 200
     assert client.get("/api/zonas").json() == got
+
+
+def test_previa_da_divisao_antes_de_calcular():
+    jid = _job_with(OUTSIDE)
+    body = {"depot": {"address": ""}, "drivers": [], "zones": [{"name": "Leste", "polygon": LESTE}]}
+    got = client.post(f"/api/jobs/{jid}/previa", json=body).json()
+    assert got == {"zones": [{"name": "Leste", "deliveries": 2, "couriers": 0}], "centro": 0, "outside": 2, "free_couriers": 0}
+    body["drivers"] = [{"label": "A"}]
+    assert client.post(f"/api/jobs/{jid}/previa", json=body).json()["free_couriers"] == 1
+
+
+def test_quem_leva_da_nome_a_rota_e_sobrevive_a_mover():
+    jid = _job_with(OUTSIDE)
+    res = _solve(jid, [{"name": "Leste", "polygon": LESTE}])
+    r = client.post(f"/api/jobs/{jid}/quem", json={"driver": 3, "name": "  Duda  Lima "}).json()
+    assert (r["label"], r["route_name"], r["unassigned"], r["group"], r["stamp"]) == ("Duda Lima", "Leste", False, "Leste", "Leste")
+    src = next(d for d in res["drivers"][:3] if d["stops"])
+    assert client.post(f"/api/jobs/{jid}/move", json={"stop": src["stops"][0]["id"], "to": 3, "preview": False}).status_code == 200
+    after = client.get(f"/api/jobs/{jid}/result").json()["drivers"][3]
+    assert (after["label"], after["route_name"], after["unassigned"], after["assignable"]) == ("Duda Lima", "Leste", False, True)
+    back = client.post(f"/api/jobs/{jid}/quem", json={"driver": 3, "name": ""}).json()
+    assert (back["label"], back["unassigned"]) == ("Leste", True)
+    assert client.post(f"/api/jobs/{jid}/quem", json={"driver": 0, "name": "X"}).status_code == 400
+    assert client.post(f"/api/jobs/{jid}/quem", json={"driver": 99, "name": "X"}).status_code == 404
+
+
+def test_sobra_sem_ninguem_e_marcada():
+    res = _solve(_job_with(OUTSIDE), [{"name": "Leste", "polygon": LESTE}], drivers=[])
+    assert [(d["leftover"], d["assignable"]) for d in res["drivers"]] == [(False, True), (True, True)]
+    assert res["route_max_hours"] == 10

@@ -126,6 +126,11 @@ class MoveIn(BaseModel):
     preview: bool = True      # True: só calcula antes/depois; False: aplica
 
 
+class WhoIn(BaseModel):
+    driver: int                                   # posição da rota
+    name: str = Field("", max_length=60)          # "" = volta a ficar sem entregador
+
+
 class StopPatch(BaseModel):
     name: str | None = None
     address: str | None = None
@@ -512,14 +517,22 @@ def _stamp_name(d: dict) -> str:
     return d["group"] or ("CENTRO" if d["mode"] == "pe" else d["label"])
 
 
-def _number(d: dict) -> None:
-    """N/total de cada entrega, na ordem de visita da rota."""
-    d["stamp"] = _stamp_name(d)
-    n = 0
-    for row in d["stops"]:
-        for x in row["deliveries"]:
-            n += 1
-            x["seq"] = f"{n}/{d['deliveries']}"
+def _number(drivers: list[dict]) -> None:
+    """N/total de cada entrega, na ordem de visita. Rotas com o mesmo nome no envelope (vários entregadores numa
+    zona) dividem uma contagem só: uma leva 1 a 12 de 24, a seguinte 13 a 24. Assim nenhum número se repete."""
+    totals: Counter = Counter()
+    for d in drivers:
+        d["stamp"] = _stamp_name(d)
+        totals[d["stamp"].upper()] += d["deliveries"]
+    done: Counter = Counter()
+    for d in drivers:
+        key = d["stamp"].upper()
+        first = done[key] + 1
+        for row in d["stops"]:
+            for x in row["deliveries"]:
+                done[key] += 1
+                x["seq"] = f"{done[key]}/{totals[key]}"
+        d["stamp_range"] = [first, done[key], totals[key]]
 
 
 def _slot(job: jobs.Job, stop, readers: dict) -> tuple[int, object] | None:
@@ -573,6 +586,26 @@ def side_review(job_id: str, req: SolveIn):
         raise HTTPException(400, str(exc))
     _, visits, stop_xy = _visits(job)
     return {"rows": _zone_labels(req, specs, visits, stop_xy)[2]}
+
+
+@app.post("/api/jobs/{job_id}/previa")
+def split_preview(job_id: str, req: SolveIn):
+    """Antes de calcular: quantas entregas vão para cada zona, para o Centro e para fora das zonas."""
+    job = _job(job_id)
+    try:
+        specs = _zone_specs(req)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    _, visits, stop_xy = _visits(job)
+    labels = _zone_labels(req, specs, visits, stop_xy)[0]
+
+    def count(label) -> int:
+        return sum(len(visits[j]) for j in np.flatnonzero(labels == label))
+
+    zoned = {d for z in specs for d in z.drivers}
+    return {"zones": [{"name": z.name, "deliveries": count(i), "couriers": len(z.drivers)} for i, z in enumerate(specs)],
+            "centro": count(zonegroups.BUILTIN), "outside": count(zonegroups.FREE),
+            "free_couriers": sum(i not in zoned for i in range(len(req.drivers)))}
 
 
 def _run_solve(job: jobs.Job, req: SolveIn) -> None:
@@ -757,6 +790,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 end, end_addr = ((seq[-1][0].lat, seq[-1][0].lon), seq[-1][0].address) if seq else (start, start_addr)
             return {
                 "index": i, "label": label, "mode": mode, "unassigned": i in unassigned, "group": "",
+                "assignable": i in unassigned, "leftover": i == leftover,   # rota criada sem entregador
                 "start": {"lat": start[0], "lon": start[1], "address": start_addr},
                 "end": {"lat": end[0], "lon": end[1], "address": end_addr},
                 "count": len(seq), "deliveries": sum(len(v) for v in seq), "stops": rows,
@@ -804,7 +838,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         all_out = drivers_out + ([walker] if walker else [])
         for d in all_out:
             d["path"] = None
-            _number(d)
+        _number(all_out)
         moto_out = [d for d in all_out if d["mode"] == "moto"]
         if method["v"] in ("osrm", "ruas") and any(d["stops"] for d in moto_out):
             job.message = "Traçando o trajeto por ruas"
@@ -863,7 +897,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             "deliveries": len(ok), "visits": len(visits), "extra_delivery_seconds": extra, "tolerance_seconds": tol, "traffic": req.traffic,
             "zone_purity": round(sum(a * b for a, b in shares) / max(sum(b for _, b in shares), 1), 2),
             "drivers": all_out, "pedestrian": pedestrian_out, "zones": zones_out, "zone_warnings": zone_warnings, "sides": sides,
-            "has_pages": bool(job.sources), "stamp_failed": failed,
+            "has_pages": bool(job.sources), "stamp_failed": failed, "route_max_hours": SETTINGS.route_max_hours,
             "unrouted": [s.public() for s in job.stops if s.status == "revisar"],
         }
 
@@ -904,7 +938,9 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                     nd = make_driver(i, d["label"], start, d["start"]["address"], order, legs, meters, depot,
                                      req.depot.address or "", "moto")
                     nd["group"], nd["path"] = d["group"], None
-                    _number(nd)
+                    nd["unassigned"] = d["unassigned"]            # "Quem leva?" já respondido continua
+                    if "route_name" in d:
+                        nd["route_name"] = d["route_name"]
                     if method["v"] in ("osrm", "ruas") and nd["stops"]:
                         try:
                             nd["path"] = (osrm_paths([route_pts(nd)]) if method["v"] == "osrm" else mapdata.router().paths([route_pts(nd)]))[0]
@@ -936,6 +972,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             old_total = by_idx[src]["total_min"] + by_idx[to]["total_min"]
             res_["drivers"] = [nsrc if d["index"] == src else nto if d["index"] == to else d for d in res_["drivers"]]
             res_["total_min"] += nsrc["total_min"] + nto["total_min"] - old_total
+            _number(res_["drivers"])      # a contagem é por zona: as outras rotas dela também mudam
             by2 = {d["index"]: d for d in res_["drivers"]}
             for z in res_["zones"]:
                 z["deliveries"] = sum(by2[g]["deliveries"] for g in z["drivers"])
@@ -982,6 +1019,25 @@ def result(job_id: str):
     if job.result is None:
         raise HTTPException(409, "Resultado ainda não disponível.")
     return job.result
+
+
+@app.post("/api/jobs/{job_id}/quem")
+def set_courier(job_id: str, body: WhoIn):
+    """"Quem leva?": dá nome a uma rota calculada sem entregador, sem recalcular. O número no envelope continua o da zona."""
+    job = _job(job_id)
+    if job.state != "pronto" or job.result is None:
+        raise HTTPException(409, "Calcule as rotas antes de dizer quem leva.")
+    with job.lock:
+        d = next((d for d in job.result["drivers"] if d["index"] == body.driver), None)
+        if d is None:
+            raise HTTPException(404, "Rota não encontrada.")
+        if not d.get("assignable"):
+            raise HTTPException(400, "Esta rota já tem entregador definido na lista.")
+        name = " ".join(body.name.split())
+        d.setdefault("route_name", d["label"])
+        d["label"], d["unassigned"] = name or d["route_name"], not name
+        job.pending_move = None       # uma prévia de mudança guardada ainda teria o nome antigo
+    return d
 
 
 @app.get("/api/jobs/{job_id}/paginas.pdf")

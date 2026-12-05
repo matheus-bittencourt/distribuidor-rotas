@@ -137,3 +137,21 @@ def test_mover_parada_renumera(monkeypatch):
     for d in client.get(f"/api/jobs/{jid}/result").json()["drivers"]:
         seqs = [x["seq"] for s in d["stops"] for x in s["deliveries"]]
         assert seqs == [f"{i}/{d['deliveries']}" for i in range(1, d["deliveries"] + 1)]
+
+
+def test_dois_entregadores_na_mesma_zona_nao_repetem_numero(monkeypatch):
+    jid = _job_intimacoes(monkeypatch, PAGES)
+    tudo = [[-30.2, -51.3], [-30.2, -51.0], [-29.9, -51.0], [-29.9, -51.3]]
+    res = _solve(jid, [{"name": "Sul", "polygon": tudo, "drivers": [0, 1]}], drivers=[{"label": "Ana"}, {"label": "Bia"}])
+    routes = [d for d in res["drivers"] if d["group"] == "Sul"]
+    total = sum(d["deliveries"] for d in routes)
+    seqs = [x["seq"] for d in routes for s in d["stops"] for x in s["deliveries"]]
+    assert seqs == [f"{i}/{total}" for i in range(1, total + 1)]
+    assert routes[1]["stamp_range"] == [routes[0]["deliveries"] + 1, total, total]
+    src = next(d for d in routes if d["stops"])
+    to = next(d["index"] for d in routes if d["index"] != src["index"])
+    r = client.post(f"/api/jobs/{jid}/move", json={"stop": src["stops"][0]["id"], "to": to, "preview": False})
+    assert r.status_code == 200, r.text
+    after = client.get(f"/api/jobs/{jid}/result").json()["drivers"]
+    seqs = [x["seq"] for d in after if d["group"] == "Sul" for s in d["stops"] for x in s["deliveries"]]
+    assert seqs == [f"{i}/{total}" for i in range(1, total + 1)]
