@@ -138,7 +138,7 @@
 
   <section class="panel" id="s2" hidden>
     <h2 tabindex="-1">Entregadores, partida e chegada</h2>
-    <p class="lede">Defina de onde todos saem e voltam e quem entrega. Depois, calcule.</p>
+    <p class="lede">Defina de onde saem, onde as motos chegam e quem entrega. Depois, calcule.</p>
 
     <label class="field">Ponto de partida padrão e de chegada
       <input id="depot" type="text" autocomplete="off">
@@ -147,9 +147,8 @@
     <div class="field" id="ped-field">
       <label class="check"><input type="checkbox" id="ped-on" checked> Um entregador a pé no Centro</label>
       <span class="hint">As entregas da zona do Centro Histórico vão todas para ele, a pé.</span>
-      <details class="why"><summary>Como funciona</summary><p class="hint">O contorno da zona aparece no mapa depois de calcular. Ele sai e volta ao mesmo ponto, com rota de pedestre, soma aos entregadores abaixo e fica fora do equilíbrio de carga. As demais rotas são de moto.</p></details>
-      <label class="sub" for="ped-start">Ponto de saída e chegada dele (opcional)</label>
-      <input id="ped-start" type="text" autocomplete="off" placeholder="Padrão: Praça da Alfândega">
+      <details class="why"><summary>Como funciona</summary><p class="hint">O contorno da zona aparece no mapa depois de calcular. Ele sai do ponto escolhido, faz a rota de pedestre e termina na última entrega (a volta é por conta dele, de ônibus). Soma aos entregadores abaixo e fica fora do equilíbrio de carga. As demais rotas são de moto e chegam no ponto de chegada.</p></details>
+      <div id="ped-pick"></div>
     </div>
 
     <label class="field" for="drivers">Entregadores, um por linha
@@ -168,6 +167,8 @@
       <summary><span>Zonas por entregador</span><span id="zones-summary" class="muted"></span><svg class="i chev"><use href="#i-chevron"/></svg></summary>
       <div class="zones-body">
         <p class="hint">Opcional. Desenhe no mapa uma área de qualquer formato (marque os cantos, quantos precisar) e escolha quem atende nela: as entregas dentro dela vão só para esses entregadores (com mais de um, eles dividem a zona entre si). As entregas fora de qualquer zona vão para os entregadores que ficaram sem zona. A zona a pé do Centro continua valendo primeiro.</p>
+        <label class="check"><input type="checkbox" id="z-require"> Exigir entregador em todas as zonas</label>
+        <p class="hint">Desmarcado, cada zona sem entregador vira uma rota própria, para você decidir depois quem leva.</p>
         <div id="zmap" role="region" aria-label="Mapa para desenhar zonas"></div>
         <div class="actions tight" id="z-actions">
           <button id="z-new" class="ghost" type="button">Desenhar nova zona</button>

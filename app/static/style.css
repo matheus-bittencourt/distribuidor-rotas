@@ -491,6 +491,8 @@ kbd { font: 600 .8125rem ui-monospace, Consolas, monospace; padding: 0 .35em; bo
 .zwho { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); column-gap: .75rem; }
 .zwho legend, .zwho > p { grid-column: 1 / -1; }
 .zpick { overflow-wrap: anywhere; }
+.zpick select, .zpick input { width: 100%; min-width: 0; }
+.zpick input { margin-top: .4rem; }
 .zadv > summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: center; color: var(--accent); font-weight: 600; font-size: .8125rem; }
 .zinfo { margin: .4rem 0 .25rem; }
 .warnline { color: var(--warn); }
