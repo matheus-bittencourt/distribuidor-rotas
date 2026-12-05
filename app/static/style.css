@@ -254,6 +254,7 @@ th, td { text-align: left; padding: .4rem .5rem; border-top: 1px solid var(--lin
 th { color: var(--muted); font-weight: 600; }
 td.num, th.num { text-align: right; white-space: nowrap; }
 .approx { color: var(--warn); white-space: nowrap; }
+.bycep { display: block; color: var(--warn); font-size: .85em; }
 .badge { display: inline-block; margin-left: .35rem; padding: 0 .45rem; border-radius: 99px; background: var(--accent-soft); color: var(--accent); font-size: .6875rem; font-weight: 700; vertical-align: .05em; }
 .stops td > div + div { margin-top: .25rem; }
 .dim { opacity: .15; }

@@ -21,7 +21,7 @@ O que garante o isolamento:
 | Proteção | Como |
 |---|---|
 | Nenhuma conexão para fora | Bloqueio no nível do sistema (`app/netguard.py`): resolução de nomes e conexões para qualquer endereço que não seja o próprio computador falham, para qualquer biblioteca. Tentativas aparecem no log. |
-| Endereços achados sem internet | Índice de ruas e números de Porto Alegre do OpenStreetMap, dentro do pacote de mapa (`app/localgeo.py`). |
+| Endereços achados sem internet | Endereços de Porto Alegre do IBGE (CNEFE, Censo 2022) como fonte principal (`app/ibge.py`), completados pelas ruas e números do OpenStreetMap (`app/localgeo.py`). Tudo dentro do pacote de mapa. |
 | Rotas por ruas sem servidor | Malha viária do pacote de mapa + Dijkstra do scipy (`app/router.py`). Tempos e km ficaram a 1% do OSRM. |
 | Fundo do mapa local | Recorte de Porto Alegre do mapa vetorial do Protomaps, servido pelo próprio app. |
 | Nada gravado em disco | A lista fica só na memória (o envio do arquivo não usa arquivo temporário) e as respostas não entram no cache do navegador. Executável em pasta, não em arquivo único (que se descompactaria em `%TEMP%`). |
@@ -29,7 +29,8 @@ O que garante o isolamento:
 
 ### Atualização do mapa
 
-Todo mês uma automação (`.github/workflows/mapa.yml`) gera o pacote a partir do OpenStreetMap, assina com
+Todo mês uma automação (`.github/workflows/mapa.yml`) baixa de novo o OpenStreetMap e a base de endereços do
+IBGE (se o IBGE publicar uma versão nova, ela entra sozinha; a data da base aparece no rodapé), gera o pacote, assina com
 Ed25519 e publica nos releases (`mapa-AAAA.MM.DD` + o canal fixo `mapa-atual`). Ao abrir, o app mostra
 **“Existe uma atualização do mapa disponível”** e o botão **Baixar**. O download é retomável, só é usado
 se a assinatura e o SHA-256 conferem, a troca é atômica e a versão anterior fica guardada.
@@ -37,9 +38,11 @@ Sem internet ou com a verificação desligada: copie a pasta `mapa` de outro pen
 
 ### Limites do modo offline
 
-- **Números de casa:** o OpenStreetMap tem números em poucas ruas de Porto Alegre. Fora delas o ponto é o
-  meio da rua e aparece como “aproximado” (a ordem das paradas continua valendo). Ruas com o mesmo nome em
-  bairros diferentes são desempatadas pelo bairro do endereço; sem bairro, pela numeração (métrica).
+- **Números de casa:** a base do IBGE é a do Censo 2022: ruas e números criados depois não estão nela (o
+  OpenStreetMap completa). Sem o número, o ponto é estimado pelos vizinhos do mesmo lado da rua; sem vizinhos,
+  aparece como “aproximado” (a ordem das paradas continua valendo). O CEP da lista é usado para achar a rua,
+  inclusive quando o nome vem cortado — nesse caso a entrega aparece como “localizada pelo CEP”, para conferir.
+  Ruas com o mesmo nome em bairros diferentes são desempatadas pelo CEP ou pelo bairro.
 - **Sem trânsito:** tempos de rua livre, como no OSRM.
 - **PDF / texto livre:** sem IA no executável; planilhas e CSV no formato modelo não precisam dela.
 

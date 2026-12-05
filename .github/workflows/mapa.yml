@@ -35,8 +35,15 @@ jobs:
           curl -fsSL --retry 5 -o osm/sul-latest.osm.pbf.md5 https://download.geofabrik.de/south-america/brazil/sul-latest.osm.pbf.md5
           cd osm && md5sum -c sul-latest.osm.pbf.md5
 
+      # Baixado de novo a cada pacote: se o IBGE publicar uma base nova, ela entra sozinha (a data dela vai no
+      # info.json e no manifesto). Se o download falhar, nada é publicado e o pacote anterior continua valendo.
+      - name: Baixar os endereços de Porto Alegre do IBGE (CNEFE, Censo 2022)
+        run: |
+          mkdir -p ibge
+          curl -fsSL --retry 5 --retry-all-errors -o ibge/porto-alegre.zip https://ftp.ibge.gov.br/Cadastro_Nacional_de_Enderecos_para_Fins_Estatisticos/Censo_Demografico_2022/Arquivos_CNEFE/CSV/Municipio/43_RS/4314902_PORTO_ALEGRE.zip
+
       - name: Gerar o pacote
-        run: python scripts/build_mapdata.py --pbf osm/sul-latest.osm.pbf --out dist/mapa
+        run: python scripts/build_mapdata.py --pbf osm/sul-latest.osm.pbf --ibge ibge/porto-alegre.zip --out dist/mapa
 
       - name: Empacotar e assinar
         env:
@@ -48,7 +55,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           VER=$(python -c "import json;print(json.load(open('dist/mapa/info.json'))['version'])")
-          NOTES="Pacote de mapa offline de Porto Alegre ($VER): malha viária, índice de endereços e fundo do mapa. Dados © colaboradores do OpenStreetMap (ODbL); fundo do mapa Protomaps."
+          NOTES="Pacote de mapa offline de Porto Alegre ($VER): malha viária, endereços e fundo do mapa. Endereços: IBGE, CNEFE – Censo 2022. Mapa © colaboradores do OpenStreetMap (ODbL); fundo do mapa Protomaps."
           gh release view "mapa-$VER" >/dev/null 2>&1 || gh release create "mapa-$VER" --title "Mapa $VER" --notes "$NOTES" --latest=false
           gh release upload "mapa-$VER" dist/release/mapa-$VER.zip --clobber
           # canal fixo que o app consulta: manifesto assinado apontando para a versão nova

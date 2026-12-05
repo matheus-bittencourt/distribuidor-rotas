@@ -48,7 +48,8 @@ def main():
                 zf.write(f, f.name)
     h = hashlib.sha256(z.read_bytes()).hexdigest()
     man = {"format": 1, "version": ver, "built": info.get("built", ""), "size": z.stat().st_size, "sha256": h,
-           "url": f"{a.url_base}/mapa-{ver}/{z.name}", "source": info.get("source", "")}
+           "url": f"{a.url_base}/mapa-{ver}/{z.name}", "source": info.get("source", ""),
+           "ibge": info.get("ibge", {}).get("date", "")}
     raw = json.dumps(man, ensure_ascii=False, indent=2).encode("utf-8")
     (a.out / "manifest.json").write_bytes(raw)
     (a.out / "manifest.sig").write_text(base64.b64encode(load_key().sign(raw)).decode())
