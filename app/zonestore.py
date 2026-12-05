@@ -1,7 +1,7 @@
 """Zonas desenhadas, salvas em data/zonas.json (ao lado do executável, então acompanham o pen drive).
 
-Guarda contorno, nome, forma de atendimento e os nomes dos entregadores escolhidos para cada zona. Nenhum dado
-de entrega (nome de cliente, endereço) vai para este arquivo.
+Guarda contorno, nome, forma de atendimento, os nomes dos entregadores e o ponto de partida que o operador escolheu
+de cada zona (que pode ser um endereço da lista do dia). Nenhum nome de cliente ou código vai para este arquivo.
 """
 from __future__ import annotations
 
@@ -24,13 +24,23 @@ class SavedZone(BaseModel):
     name: str = Field("", max_length=60)
     profile: Literal["moto", "pe"] = "moto"
     labels: list[str] = Field(default_factory=list, max_length=40)     # nomes dos entregadores da zona
-    start: str = Field("", max_length=200)                              # perfil a pé: ponto de saída (opcional)
+    start: str = Field("", max_length=200)                              # ponto de partida da zona (opcional)
+    start_lat: float | None = Field(None, ge=-90, le=90)                # posição, quando escolhido na lista do dia
+    start_lon: float | None = Field(None, ge=-180, le=180)
     edge: float = Field(0.0, ge=0, le=500)
     poly: list[tuple[float, float]] = Field(min_length=3, max_length=500)   # [lat, lon]
 
 
+class SavedStart(BaseModel):
+    start: str = Field("", max_length=200)
+    start_lat: float | None = Field(None, ge=-90, le=90)
+    start_lon: float | None = Field(None, ge=-180, le=180)
+
+
 class SavedZones(BaseModel):
     zones: list[SavedZone] = Field(default_factory=list, max_length=MAX_ZONES)
+    centro: SavedStart = Field(default_factory=SavedStart)             # partida da rota a pé do Centro
+    require: bool = False                                               # exigir entregador em todas as zonas
 
 
 def load() -> SavedZones:

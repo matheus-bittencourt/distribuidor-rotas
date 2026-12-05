@@ -281,11 +281,12 @@ def solve(
     stop_service: np.ndarray | None = None,
     stop_deliveries: np.ndarray | None = None,
     km_tolerance: float | None = None,
+    open_end: bool = False,
 ) -> SolveResult:
     """balance_by: critério que pesa mais ao igualar a carga — "km" (distância rodada), "time" (tempo de rota)
     ou "stops" (quantidade de paradas); os outros dois continuam entrando com peso menor. `balance` (0..1) é
     até onde ir: 0 = só agrupar por proximidade; 1 = redistribuir até igualar. `zone_weight` é limitado a
-    MAX_ZONE_WEIGHT. stop_service: tempo parado em cada ponto (s). stop_deliveries: entregas em cada ponto."""
+    MAX_ZONE_WEIGHT. open_end: a rota não volta (o trecho até o ponto final não custa nada). stop_service: tempo parado em cada ponto (s). stop_deliveries: entregas em cada ponto."""
     if balance_by not in BALANCE_MODES:
         raise ValueError(f"balance_by deve ser um de {BALANCE_MODES}")
     t0 = time.monotonic()
@@ -302,6 +303,10 @@ def solve(
     depot = n + k
     service = np.zeros(len(coords), dtype=np.int64)
     service[:n] = service_seconds if stop_service is None else np.asarray(stop_service, dtype=np.int64)
+    if open_end:                              # rota sem volta: acaba na última parada
+        travel, dist = travel.copy(), dist.copy()
+        travel[:, depot] = 0
+        dist[:, depot] = 0
     cost = travel + service[:, None]          # sair do nó i = viagem + parada em i
     np.fill_diagonal(cost, 0)
 
