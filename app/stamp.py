@@ -1,9 +1,10 @@
-"""Número da zona no envelope ("NORTE  3/24"), nas páginas das intimações que o app gera.
+"""Número da zona no envelope ("ROTA NORTE  3/24"), nas páginas das intimações que o app gera.
 
 Na página do aviso de recebimento, o bloco do destinatário é impresso de cabeça para baixo e é ele que aparece na
 janela do envelope. O número vai na linha do rótulo DESTINATÁRIO, à direita dele na leitura, dentro da largura do
 próprio bloco. A posição é medida em cada página; sem o bloco ou sem espaço livre, a página não é carimbada.
-Nada do texto original é coberto, e o arquivo enviado não é alterado.
+Nada do texto original é coberto, e o arquivo enviado não é alterado. O nome vem sempre depois de "ROTA": solto ao lado
+de DESTINATÁRIO, o nome do entregador parece o de quem recebe.
 """
 from __future__ import annotations
 
@@ -83,6 +84,12 @@ def _width(text: str, size: float) -> float:
     return sum(_BOLD.get(c, 700) for c in text) * size / 1000
 
 
+def _tag(name: str) -> str:
+    """"ana" -> "ROTA ANA"; quem já se chama "Rota 2" não ganha outra "ROTA"."""
+    name = name.upper().strip()
+    return name if not name or name == "ROTA" or name.startswith("ROTA ") else f"ROTA {name}"
+
+
 def _fit(name: str, seq: str, room: float) -> tuple[str, float] | None:
     """Maior corpo em que cabe "NOME  N/total"; no menor, o nome é abreviado. O número nunca é cortado."""
     full = f"{name}  {seq}" if name else seq
@@ -94,6 +101,8 @@ def _fit(name: str, seq: str, room: float) -> tuple[str, float] | None:
     short = name
     while short:
         short = short[:-1].rstrip()
+        if short == "ROTA":          # não sobrou nada do nome: vai só o número
+            short = ""
         text = f"{short}.  {seq}" if short else seq
         if _width(text, MIN_SIZE) <= room:
             return text, MIN_SIZE
@@ -102,7 +111,7 @@ def _fit(name: str, seq: str, room: float) -> tuple[str, float] | None:
 
 def apply(page, slot: Slot, name: str, seq: str) -> bool:
     """Carimba a página (que já deve pertencer a um PdfWriter)."""
-    fit = _fit(name.upper().strip(), seq, slot.start - slot.end)
+    fit = _fit(_tag(name), seq, slot.start - slot.end)
     if fit is None:
         return False
     text, size = fit

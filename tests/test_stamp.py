@@ -60,7 +60,7 @@ def test_carimba_ao_lado_do_rotulo_girado_e_sem_perder_texto():
     slot, out = stamped(base)
     after = runs(out)
     new = [r for r in after if "3/24" in r.text]
-    assert len(new) == 1 and new[0].flipped and "NORTE" in new[0].text
+    assert len(new) == 1 and new[0].flipped and new[0].text == "ROTA NORTE  3/24"
     assert new[0].y == pytest.approx(361.5, abs=0.1)
     label = next(r for r in after if r.text.startswith("DESTINAT"))
     block = min(r.box[0] for r in runs(base))
@@ -72,6 +72,17 @@ def test_nome_enorme_e_abreviado_e_o_numero_fica():
     _, out = stamped(pdf([AR]), "Zona Muito Extensa do Extremo Sul e das Ilhas", "123/456")
     new = next(r for r in runs(out) if "123/456" in r.text)
     assert new.text.endswith("123/456") and new.size >= 7 and len(new.text) < 40
+
+
+def test_rota_nao_se_repete_e_o_nome_nao_aparece_sem_ela():
+    _, out = stamped(pdf([AR]), "Rota 2")
+    assert next(r for r in runs(out) if "3/24" in r.text).text == "ROTA 2  3/24"
+    _, out = stamped(pdf([AR]), "")
+    assert next(r for r in runs(out) if "3/24" in r.text).text == "3/24"
+    # espaço apertado: ou sai com "ROTA" na frente, ou só o número; nunca o nome solto ao lado de DESTINATÁRIO
+    for room in range(20, 130, 3):
+        fit = stamp._fit(stamp._tag("ANA MARIA"), "3/24", room)
+        assert fit is None or fit[0] == "3/24" or fit[0].startswith("ROTA ")
 
 
 def test_sem_bloco_ou_sem_espaco_nao_carimba():
@@ -105,10 +116,10 @@ def test_numeracao_nas_rotas_no_pdf_e_no_csv(monkeypatch):
     total = d["deliveries"]
     assert d["stamp"] == "Ana" and seqs == [f"{i}/{total}" for i in range(1, total + 1)] and res["stamp_failed"] == []
     out = client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0").content
-    found = [r.text for p in PdfReader(io.BytesIO(out)).pages for r in stamp.text_runs(p) if r.text.startswith("ANA")]
+    found = [r.text for p in PdfReader(io.BytesIO(out)).pages for r in stamp.text_runs(p) if r.text.startswith("ROTA ANA")]
     assert [t.split()[-1] for t in found] == seqs
     plain = client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0&numerar=0").content
-    assert not any(r.text.startswith("ANA") for p in PdfReader(io.BytesIO(plain)).pages for r in stamp.text_runs(p))
+    assert not any("ANA " in r.text for p in PdfReader(io.BytesIO(plain)).pages for r in stamp.text_runs(p))
     csv = client.get(f"/api/jobs/{jid}/export.csv").text.splitlines()
     assert csv[0].endswith(";numero") and csv[1].endswith(f";1/{total}")
 
