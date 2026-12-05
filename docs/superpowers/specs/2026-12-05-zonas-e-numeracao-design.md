@@ -1,6 +1,6 @@
 # Zonas sem entregador, partida por zona, lados par/ímpar e numeração dos envelopes
 
-Data: 2026-12-05. Situação: aguardando aprovação.
+Data: 2026-12-05. Situação: aprovado em 2026-12-05.
 
 ## Intenção
 
