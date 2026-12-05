@@ -199,6 +199,7 @@ async function init() {
   guideInit();
   mapInit();
   zonesInit(p.pedstart);
+  numInit();
 }
 
 // ------------------------------------------------------------------ tutorial "Como usar"
@@ -871,11 +872,27 @@ function applyCopyAll(kind, btn, doneLabel) {
 // ---- impressão: lista completa, sem blocos de 10
 // Sai de casa (endereço ou coordenadas próprias) em vez do ponto padrão?
 const ownStart = (d, r) => !!d.start.address || Math.hypot(d.start.lat - r.depot.lat, d.start.lon - r.depot.lon) > 1e-5;
+// PDFs das intimações: o número do envelope vai junto, a não ser que o operador desmarque (lembrado neste navegador).
+const NUM_KEY = "distribuidor.numerar.v1";
+function pdfHref(query) {
+  const q = [query, $("numerar").checked ? "" : "numerar=0"].filter(Boolean).join("&");
+  return `/api/jobs/${state.job}/paginas.pdf${q ? `?${q}` : ""}`;
+}
+function numInit() {
+  try { $("numerar").checked = localStorage.getItem(NUM_KEY) !== "0"; } catch {}
+  $("numerar").addEventListener("change", () => {
+    try { localStorage.setItem(NUM_KEY, $("numerar").checked ? "1" : "0"); } catch {}
+    document.querySelectorAll("a[data-pdf]").forEach((a) => { a.href = pdfHref(a.dataset.pdf); });
+    announce($("numerar").checked ? "PDFs com o número nos envelopes" : "PDFs sem número nos envelopes");
+  });
+}
+// Posição no maço (N/total da rota), a mesma que sai no envelope.
+const seqTag = (x) => el("span", { class: "seq", title: "Número do envelope nesta rota" }, x.seq || "");
 function sheetFor(d, r) {
   const today = new Date().toLocaleDateString("pt-BR");
   const bodies = d.stops.map((s) => el("tbody", {}, ...s.deliveries.map((x, k) => el("tr", {},
     k === 0 ? el("td", { class: "c-n", rowspan: String(s.deliveries.length) }, String(s.order)) : "",
-    el("td", {}, x.name), el("td", {}, x.address), el("td", {}, x.code),
+    el("td", { class: "c-seq" }, x.seq || ""), el("td", {}, x.name), el("td", {}, x.address), el("td", {}, x.code),
     k === 0 ? el("td", { class: "c-eta", rowspan: String(s.deliveries.length) }, fmtMin(s.eta_min)) : "",
     el("td", { class: "c-ok" }, el("span", { class: "box" }))))));
   return el("section", { class: "sheet" },
@@ -886,7 +903,7 @@ function sheetFor(d, r) {
       : ownStart(d, r)
       ? `Partida: ${d.start.address || `${d.start.lat.toFixed(5)}, ${d.start.lon.toFixed(5)}`} · Chegada: ${r.depot.address || "ponto padrão"}`
       : `Partida e chegada: ${r.depot.address || "ponto padrão"}`),
-    el("table", {}, el("thead", {}, el("tr", {}, ...["#", "Nome", "Endereço", "Rastreio", "Chega em", "Entregue"].map((h) => el("th", {}, h)))), ...bodies),
+    el("table", {}, el("thead", {}, el("tr", {}, ...["#", "Nº", "Nome", "Endereço", "Rastreio", "Chega em", "Entregue"].map((h) => el("th", {}, h)))), ...bodies),
     el("p", { class: "foot" }, "Tempos e km são estimativas. “Chega em” conta desde a saída."));
 }
 // Resumo do dia para quem gerencia: totais e uma linha por entregador. Sem nomes de clientes nem endereços.
@@ -1033,6 +1050,8 @@ function renderResult(r, opts = {}) {
       `Rotas ${outside ? "livres " : ""}${verdictWord}` + (kmOut ? `, mas o km passou da margem de ±${Math.round(kt * 100)}%` : "") +
       `. Diferença entre a menor e a maior: entregas ${spreads.entregas}% · tempo ${spreads.tempo}% · km ${spreads.km}%.`)] : []),
     ...(eq.length > 1 && worst > 15 ? [outliers(eq, spreads, kt, usedPreset)] : []),
+    ...(r.stamp_failed?.length ? [el("p", { class: "alert-line" }, icon("alert"), " ",
+      `${r.stamp_failed.length} ${r.stamp_failed.length > 1 ? "intimações vão sair" : "intimação vai sair"} sem número no envelope (não achei espaço livre ao lado do destinatário). Página${r.stamp_failed.length > 1 ? "s" : ""} do PDF original: ${r.stamp_failed.slice(0, 30).join(", ")}${r.stamp_failed.length > 30 ? "…" : ""}.`)] : []),
     ...(r.unrouted.length ? [el("p", { class: "alert-line" }, icon("alert"), " ",
       `${r.unrouted.length} entrega${r.unrouted.length > 1 ? "s ficaram" : " ficou"} de fora destas rotas. `, reviewBtn)] : []),
   );
@@ -1041,7 +1060,7 @@ function renderResult(r, opts = {}) {
   $("legend").textContent = "Cada cor é uma rota e o número marca a primeira parada dela. Círculo grande = partida; pino azul = chegada. "
     + (byStreet ? "Linhas seguem as ruas." : "Linhas retas, não as ruas.") + (walker ? " Contorno tracejado = zona do entregador a pé." : "") + ((r.zones || []).length ? " Contornos coloridos = zonas que você desenhou." : "");
   $("csv-all").href = `/api/jobs/${state.job}/export.csv`;
-  $("pdf-all").href = `/api/jobs/${state.job}/paginas.pdf`; $("pdf-all").hidden = !r.has_pages;
+  $("pdf-all").href = pdfHref(""); $("pdf-all").hidden = $("numerar-field").hidden = !r.has_pages;
   state.texts = dr.map((d) => ({ rota: routeText(d, r.depot.address), links: linksText(d) }));
   state.result = r; state.sig = resultSig(r); state.lastCopy = null; state.phones = phoneByLabel();
   const resumed = loadSent(r);
@@ -1073,7 +1092,7 @@ function renderResult(r, opts = {}) {
         el("button", { onclick: () => { more.open = false; printSheets([d], `Rota ${d.label}`); } }, icon("print"), " Imprimir lista completa"),
         el("button", { class: "mark-sent", onclick: () => { more.open = false; toggleSent(i); } }, icon("check"), " Marcar como enviado, sem copiar"),
         el("a", { href: d.links[0].url, target: "_blank", rel: "noopener", onclick: () => (more.open = false) }, icon("map"), " Abrir trecho 1 no Maps (nova aba)"),
-        ...(r.has_pages ? [el("a", { href: `/api/jobs/${state.job}/paginas.pdf?driver=${d.index}`, target: "_blank", rel: "noopener", onclick: () => (more.open = false) },
+        ...(r.has_pages ? [el("a", { "data-pdf": `driver=${d.index}`, href: pdfHref(`driver=${d.index}`), target: "_blank", rel: "noopener", onclick: () => (more.open = false) },
           icon("print"), " Intimações desta rota (PDF, nova aba)")] : []),
         el("a", { href: `/api/jobs/${state.job}/export.csv?driver=${d.index}`, onclick: () => (more.open = false) }, icon("download"), " CSV desta rota")));
     const zoneTxt = d.unassigned ? "sem entregador" : d.group ? d.group : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
@@ -1239,7 +1258,7 @@ function fillBody(body, d, mostApprox) {
       !multi && cls === "c-addr" && approx ? mark : "");
     return el("tr", multi ? { class: "multi", style: `--span:${3 * s.n_deliveries}` } : {},
       el("td", { class: "num c-n" }, el("span", { class: "ord", style: `--rc:${color(d.index)}` }, String(s.order)), multi ? el("span", { class: "badge" }, `${s.n_deliveries}×`) : ""),
-      cell("c-name", (x) => x.name, s.name), cell("c-addr", (x) => x.address, s.address), cell("c-code", (x) => x.code, s.code),
+      cell("c-name", (x) => el("span", {}, seqTag(x), " ", x.name), el("span", {}, seqTag(s.deliveries[0]), " ", s.name)), cell("c-addr", (x) => x.address, s.address), cell("c-code", (x) => x.code, s.code),
       el("td", { class: "num c-leg" }, `+${Math.round(s.leg_min)} min · ${s.leg_km.toFixed(1).replace(".", ",")} km`),
       el("td", { class: "num c-eta" }, fmtMin(s.eta_min)),
       el("td", { class: "c-move" }, ...(d.mode === "moto" && state.result.drivers.filter((x) => x.mode === "moto").length > 1 ? [moveSelect(d, s)] : [])));

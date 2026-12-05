@@ -1,0 +1,119 @@
+"""Número da zona no envelope ("NORTE  3/24"), nas páginas das intimações que o app gera.
+
+Na página do aviso de recebimento, o bloco do destinatário é impresso de cabeça para baixo e é ele que aparece na
+janela do envelope. O número vai na linha do rótulo DESTINATÁRIO, à direita dele na leitura, dentro da largura do
+próprio bloco. A posição é medida em cada página; sem o bloco ou sem espaço livre, a página não é carimbada.
+Nada do texto original é coberto, e o arquivo enviado não é alterado.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from pypdf import PageObject
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+MAX_SIZE, MIN_SIZE = 12.0, 7.0
+GAP = 8.0             # respiro (pt) entre o rótulo e o número
+MIN_ROOM = 50.0       # menos que isso não comporta um número legível
+
+# larguras (milésimos do corpo) da Helvetica-Bold para o que o carimbo usa; o resto vale a média das maiúsculas
+_BOLD = {" ": 278, "/": 278, ".": 278, "-": 333, "(": 333, ")": 333, "I": 278, "J": 556, "M": 833, "W": 944,
+         **{c: 556 for c in "0123456789"}}
+
+
+@dataclass
+class Run:
+    text: str
+    x: float
+    y: float
+    size: float
+    flipped: bool      # de cabeça para baixo (180°)
+
+    @property
+    def box(self) -> tuple[float, float, float, float]:
+        """Caixa aproximada (x0, y0, x1, y1), com folga: letras maiúsculas largas contam como largas."""
+        w = sum(0.30 if c in " .,:;'|!il" else 0.57 if c.isdigit() else 0.70 if c.isupper() else 0.55 for c in self.text) * self.size
+        if self.flipped:
+            return self.x - w, self.y - 0.75 * self.size, self.x, self.y + 0.2 * self.size
+        return self.x, self.y - 0.2 * self.size, self.x + w, self.y + 0.75 * self.size
+
+
+@dataclass
+class Slot:
+    start: float       # x onde o número começa (o texto corre para a esquerda na página, pois está girado)
+    end: float         # limite do bloco do destinatário
+    y: float           # linha de base do rótulo
+
+
+def text_runs(page) -> list[Run]:
+    out: list[Run] = []
+
+    def visit(text, cm, tm, _font, size):
+        if not text.strip():
+            return
+        a, b, c, d, e, f = tm
+        A, B, C, D, E, F = cm
+        sx, sy = a * A + b * C, a * B + b * D
+        out.append(Run(text.strip(), e * A + f * C + E, e * B + f * D + F, size * (sx * sx + sy * sy) ** 0.5,
+                       sx < 0 and abs(sx) > abs(sy)))
+
+    page.extract_text(visitor_text=visit)
+    return out
+
+
+def find_slot(page) -> Slot | None:
+    runs = text_runs(page)
+    for label in (r for r in runs if r.flipped and r.text.upper().startswith("DESTINAT")):
+        # linhas do bloco: alinhadas com o rótulo e logo "abaixo" dele na leitura (acima na página)
+        block = [r for r in runs if r.flipped and abs(r.x - label.x) <= 3 and 5 < r.y - label.y <= 60]
+        if len(block) < 2:
+            continue
+        start, end = label.box[0] - GAP, min(r.box[0] for r in block)
+        if start - end < MIN_ROOM:
+            continue
+        area = (end, label.y - 0.75 * MAX_SIZE, start, label.y + 0.25 * MAX_SIZE)
+        if any(r is not label and r.box[0] < area[2] and r.box[2] > area[0] and r.box[1] < area[3] and r.box[3] > area[1]
+               for r in runs):
+            continue
+        return Slot(start, end, label.y)
+    return None
+
+
+def _width(text: str, size: float) -> float:
+    return sum(_BOLD.get(c, 700) for c in text) * size / 1000
+
+
+def _fit(name: str, seq: str, room: float) -> tuple[str, float] | None:
+    """Maior corpo em que cabe "NOME  N/total"; no menor, o nome é abreviado. O número nunca é cortado."""
+    full = f"{name}  {seq}" if name else seq
+    size = MAX_SIZE
+    while size >= MIN_SIZE:
+        if _width(full, size) <= room:
+            return full, size
+        size -= 0.5
+    short = name
+    while short:
+        short = short[:-1].rstrip()
+        text = f"{short}.  {seq}" if short else seq
+        if _width(text, MIN_SIZE) <= room:
+            return text, MIN_SIZE
+    return (seq, MIN_SIZE) if _width(seq, MIN_SIZE) <= room else None
+
+
+def apply(page, slot: Slot, name: str, seq: str) -> bool:
+    """Carimba a página (que já deve pertencer a um PdfWriter)."""
+    fit = _fit(name.upper().strip(), seq, slot.start - slot.end)
+    if fit is None:
+        return False
+    text, size = fit
+    raw = text.encode("cp1252", "replace").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+    stream = DecodedStreamObject()
+    stream.set_data(b"BT /StampF %.1f Tf 0 g -1 0 0 -1 %.2f %.2f Tm (%s) Tj ET\n" % (size, slot.start, slot.y, raw))
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica-Bold"),
+                             NameObject("/Encoding"): NameObject("/WinAnsiEncoding")})
+    over = PageObject.create_blank_page(width=page.mediabox.width, height=page.mediabox.height)
+    over[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/StampF"): font})})
+    over[NameObject("/Contents")] = stream
+    page.merge_page(over)
+    return True

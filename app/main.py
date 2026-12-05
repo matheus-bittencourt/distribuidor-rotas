@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import addrmemory, jobs, parity, pedestrian, templates, zonegroups, zonestore, zones
+from . import addrmemory, jobs, parity, pedestrian, stamp, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
 from .extract import COLUMN_LABELS, NeedMapping, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
@@ -507,6 +507,37 @@ def _zone_specs(req: SolveIn, geocoder=None) -> list[zonegroups.ZoneSpec]:
     return out
 
 
+def _stamp_name(d: dict) -> str:
+    """Nome que vai junto do número no envelope: a zona; "CENTRO" na rota do Centro; senão o entregador."""
+    return d["group"] or ("CENTRO" if d["mode"] == "pe" else d["label"])
+
+
+def _number(d: dict) -> None:
+    """N/total de cada entrega, na ordem de visita da rota."""
+    d["stamp"] = _stamp_name(d)
+    n = 0
+    for row in d["stops"]:
+        for x in row["deliveries"]:
+            n += 1
+            x["seq"] = f"{n}/{d['deliveries']}"
+
+
+def _slot(job: jobs.Job, stop, readers: dict) -> tuple[int, object] | None:
+    """(página, lugar do número) da intimação de uma entrega, ou None. O resultado fica guardado no job."""
+    from pypdf import PdfReader
+
+    if stop.id not in job.slots:
+        if stop.src not in readers:
+            readers[stop.src] = PdfReader(io.BytesIO(job.sources[stop.src]))
+        job.slots[stop.id] = None
+        for p in stop.pages:
+            slot = stamp.find_slot(readers[stop.src].pages[p])
+            if slot:
+                job.slots[stop.id] = (p, slot)
+                break
+    return job.slots[stop.id]
+
+
 def _visits(job: jobs.Job) -> tuple[list, list[list], np.ndarray]:
     """Entregas localizadas; várias no mesmo ponto (casa ou condomínio) viram UMA parada."""
     ok = [s for s in job.stops if s.status == "ok"]
@@ -773,6 +804,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         all_out = drivers_out + ([walker] if walker else [])
         for d in all_out:
             d["path"] = None
+            _number(d)
         moto_out = [d for d in all_out if d["mode"] == "moto"]
         if method["v"] in ("osrm", "ruas") and any(d["stops"] for d in moto_out):
             job.message = "Traçando o trajeto por ruas"
@@ -820,6 +852,10 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 "visits": int((labels == zi).sum()), "deliveries": sum(m["deliveries"] for m in members),
                 "near_border": near[zi], "warning": warn,
             })
+        failed = []                      # intimações em que não há onde pôr o número
+        if job.sources:
+            job.message, readers = "Procurando o lugar do número nas intimações", {}
+            failed = sorted(s.pages[0] + 1 for s in ok if s.pages and s.src in job.sources and _slot(job, s, readers) is None)
         job.result = {
             "depot": {"lat": depot[0], "lon": depot[1], "address": req.depot.address or ""},
             "balance": req.balance, "balance_by": req.balance_by, "km_tolerance": req.km_tolerance, "zone_weight": zw, "matrix": method["v"], "service_seconds": service,
@@ -827,7 +863,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             "deliveries": len(ok), "visits": len(visits), "extra_delivery_seconds": extra, "tolerance_seconds": tol, "traffic": req.traffic,
             "zone_purity": round(sum(a * b for a, b in shares) / max(sum(b for _, b in shares), 1), 2),
             "drivers": all_out, "pedestrian": pedestrian_out, "zones": zones_out, "zone_warnings": zone_warnings, "sides": sides,
-            "has_pages": bool(job.sources),
+            "has_pages": bool(job.sources), "stamp_failed": failed,
             "unrouted": [s.public() for s in job.stops if s.status == "revisar"],
         }
 
@@ -868,6 +904,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                     nd = make_driver(i, d["label"], start, d["start"]["address"], order, legs, meters, depot,
                                      req.depot.address or "", "moto")
                     nd["group"], nd["path"] = d["group"], None
+                    _number(nd)
                     if method["v"] in ("osrm", "ruas") and nd["stops"]:
                         try:
                             nd["path"] = (osrm_paths([route_pts(nd)]) if method["v"] == "osrm" else mapdata.router().paths([route_pts(nd)]))[0]
@@ -948,15 +985,16 @@ def result(job_id: str):
 
 
 @app.get("/api/jobs/{job_id}/paginas.pdf")
-def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None):
+def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, numerar: bool = True):
     """Páginas das intimações de um entregador (ou de todos, um após o outro), na ordem da rota; com
-    `stop`, só as de uma entrega (para conferir o original na revisão). Abre no navegador, que já
-    oferece imprimir e salvar."""
+    `stop`, só as de uma entrega (para conferir o original na revisão). Com `numerar`, cada intimação de uma rota
+    leva o número dela na janela do envelope. Abre no navegador, que já oferece imprimir e salvar."""
     from pypdf import PdfReader, PdfWriter
 
     job = _job(job_id)
     if not job.sources:
         raise HTTPException(404, "Esta lista não veio de um PDF de intimações.")
+    marks: dict[int, tuple[str, str]] = {}
     if stop is not None:
         if not 0 <= stop < len(job.stops):
             raise HTTPException(404, "Entrega não encontrada.")
@@ -968,6 +1006,8 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None):
         if not drivers:
             raise HTTPException(404, "Entregador não encontrado.")
         ids = [x["id"] for d in drivers for r in d["stops"] for x in r["deliveries"]]
+        if numerar:
+            marks = {x["id"]: (d["stamp"], x["seq"]) for d in drivers for r in d["stops"] for x in r["deliveries"]}
     readers: dict[int, PdfReader] = {}     # um por PDF de origem (a lista pode vir de vários)
     writer = PdfWriter()
     for i in ids:
@@ -976,8 +1016,12 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None):
             continue
         if s.src not in readers:
             readers[s.src] = PdfReader(io.BytesIO(job.sources[s.src]))
+        mark = marks.get(i)
+        found = _slot(job, s, readers) if mark else None
         for p in s.pages:
-            writer.add_page(readers[s.src].pages[p])
+            page = writer.add_page(readers[s.src].pages[p])
+            if found and p == found[0]:
+                stamp.apply(page, found[1], *mark)
     if not writer.pages:
         raise HTTPException(404, "Nenhuma página para este entregador.")
     buf = io.BytesIO()
@@ -996,14 +1040,14 @@ def export_csv(job_id: str, driver: int | None = None):
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["entregador", "ordem", "nome", "endereco", "codigo_rastreio", "zona", "latitude", "longitude",
-                "chegada_estimada_min", "distancia_trecho_km"])
+                "chegada_estimada_min", "distancia_trecho_km", "numero"])
     for d in job.result["drivers"]:
         if driver is not None and d["index"] != driver:
             continue
         for r in d["stops"]:
             for x in r["deliveries"]:  # uma linha por entrega; a ordem se repete nas entregas da mesma parada
                 w.writerow([d["label"], r["order"], x["name"], x["address"], x["code"], r["zone"],
-                            r["lat"], r["lon"], r["eta_min"], r["leg_km"]])
+                            r["lat"], r["lon"], r["eta_min"], r["leg_km"], x["seq"]])
     return Response(
         ("﻿" + buf.getvalue()).encode("utf-8"), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="rotas.csv"'},
