@@ -30,6 +30,7 @@ from . import mapdata, netguard, updater
 from .matrix import build_matrix, build_walk_matrix, osrm_paths
 from .sanitize import is_sensitive_header, strip_accents
 from .solver import solve
+from .streetnames import find_cep
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD = 25 * 1024 * 1024          # por arquivo
@@ -319,6 +320,11 @@ def _ingest(job: jobs.Job, mapping: dict | None = None) -> None:
         n_mem = geocode_stops(job.stops, lambda a, b: setattr(job, "progress", (a, b)))
         if n_mem:
             job.report.notes.append(f"{n_mem} endereço{'s' if n_mem > 1 else ''} localizado{'s' if n_mem > 1 else ''} pela memória de endereços corrigidos.")
+        by_cep = [s for s in job.stops if s.note]
+        if by_cep:
+            shown = "; ".join(f"{s.address} → {s.note.split(': ', 1)[-1].removesuffix(' (confira o nome da rua)')}" for s in by_cep[:5])
+            more = f" e mais {len(by_cep) - 5} (marcados na rota)" if len(by_cep) > 5 else ""
+            job.report.notes.append(f"{len(by_cep)} endereço(s) com o nome da rua incompleto, localizado(s) pelo CEP — confira: {shown}{more}.")
         job.state, job.message = "revisao", ""
     except Exception as exc:
         job.state, job.error = "erro", str(exc)
@@ -426,10 +432,11 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
         if not in_region(lat, lon):
             raise HTTPException(400, "Coordenadas fora de Porto Alegre.")
         stop.lat, stop.lon, stop.status, stop.precision, stop.reason = lat, lon, "ok", "manual", ""
-        stop.side = ""
+        stop.side = stop.note = ""
         addrmemory.remember(stop.src_query, lat, lon)
     elif body.address is not None:
         stop.address, stop.query, stop.status = body.address.strip(), to_query(body.address), "pendente"
+        stop.cep = find_cep(stop.address)
         geocode_stops([stop])
         if stop.status == "ok":
             addrmemory.remember(stop.src_query, stop.lat, stop.lon)    # o texto ORIGINAL da lista passa a valer
@@ -779,8 +786,8 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 rows.append({
                     "order": order, "id": s.id, "name": s.name, "address": s.address, "code": s.code,
                     "n_deliveries": len(v),
-                    "deliveries": [{"id": x.id, "name": x.name, "address": x.address, "code": x.code} for x in v],
-                    "zone": s.zone, "lat": s.lat, "lon": s.lon, "leg_min": round(leg / 60, 1), "leg_km": round(leg_m / 1000, 1),
+                    "deliveries": [{"id": x.id, "name": x.name, "address": x.address, "code": x.code, "note": x.note} for x in v],
+                    "note": s.note, "zone": s.zone, "lat": s.lat, "lon": s.lon, "leg_min": round(leg / 60, 1), "leg_km": round(leg_m / 1000, 1),
                     "eta_min": round(t / 60), "precision": s.precision,
                 })
                 t += sv

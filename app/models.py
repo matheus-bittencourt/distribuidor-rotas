@@ -21,6 +21,8 @@ class Stop:
     src_query: str = ""     # consulta como veio da lista (a chave da memória de endereços corrigidos)
     src: int = 0            # de qual arquivo enviado veio (posição na lista de envio)
     file: str = ""          # nome desse arquivo
+    cep: str = ""           # CEP citado na lista (8 algarismos), usado pelo mapa offline
+    note: str = ""          # aviso para conferir a posição (ex.: rua deduzida pelo CEP)
 
     def __post_init__(self):
         if not self.src_query:
@@ -30,7 +32,7 @@ class Stop:
         return {
             "id": self.id, "name": self.name, "address": self.address, "code": self.code, "file": self.file,
             "status": self.status, "lat": self.lat, "lon": self.lon,
-            "precision": self.precision, "reason": self.reason, "zone": self.zone,
+            "precision": self.precision, "reason": self.reason, "zone": self.zone, "note": self.note,
             "pages": [p + 1 for p in self.pages],  # numeração do PDF original, começando em 1
         }
 

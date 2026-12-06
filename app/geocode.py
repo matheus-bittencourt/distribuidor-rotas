@@ -28,6 +28,7 @@ class Geo:
     precision: str  # exato | aproximado
     city: str = ""
     side: str = ""    # referência do lado da rua: "numero" | "lado" | "estimada" | "" (provedor não informa)
+    note: str = ""    # aviso para conferir (ex.: rua deduzida pelo CEP)
 
 
 def _inside(lat: float, lon: float, box) -> bool:
@@ -184,20 +185,25 @@ def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lamb
             hit = addrmemory.get(s.query)
             if hit and in_region(*hit):
                 s.lat, s.lon, s.status, s.precision, s.reason = hit[0], hit[1], "ok", "manual", ""
-                s.side = ""
+                s.side = s.note = ""
                 remembered += 1
             else:
                 rest.append(s)
         pending = rest
-    unique: dict[str, Geo | None | Exception] = {}
-    queries = list(dict.fromkeys(s.query for s in pending))
+    with_cep = getattr(geocoder, "uses_cep", False)
+
+    def key(s: Stop) -> tuple[str, str]:
+        return s.query, s.cep if with_cep else ""
+
+    unique: dict[tuple, Geo | None | Exception] = {}
+    queries = list(dict.fromkeys(map(key, pending)))
     done = 0
 
-    def one(q: str):
+    def one(k: tuple):
         try:
-            return q, geocoder.geocode(q)
+            return k, geocoder.geocode(k[0], cep=k[1]) if with_cep else geocoder.geocode(k[0])
         except Exception as exc:  # rede/limite
-            return q, exc
+            return k, exc
 
     # Nominatim já é serializado pelo throttle; Google/Fake aproveitam o paralelismo.
     workers = 1 if SETTINGS.geocoder == "nominatim" and SETTINGS.nominatim_rate <= 2 else 8
@@ -208,8 +214,9 @@ def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lamb
             progress(done, len(queries))
 
     for s in pending:
-        res = unique.get(s.query)
+        res = unique.get(key(s))
         s.lat = s.lon = None
+        s.note = ""
         if isinstance(res, Exception):
             s.status, s.reason = "revisar", f"falha na consulta ({type(res).__name__}); tente de novo"
         elif res is None:
@@ -220,7 +227,7 @@ def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lamb
             s.status, s.reason = "revisar", "fora de Porto Alegre"
         else:
             s.status, s.reason = "ok", ""
-            s.lat, s.lon, s.precision, s.side = res.lat, res.lon, res.precision, res.side
+            s.lat, s.lon, s.precision, s.side, s.note = res.lat, res.lon, res.precision, res.side, res.note
             if res.precision == "aproximado":
                 s.reason = "posição aproximada (rua, sem o número)"
     return remembered

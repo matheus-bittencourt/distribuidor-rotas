@@ -2,12 +2,13 @@
 
 Uso:
   python scripts/build_mapdata.py --pbf osrm-data/sul-latest.osm.pbf --out dist/mapa [--version 2026.11.14]
-         [--no-basemap] [--basemap-maxzoom 15]
+         [--no-basemap] [--basemap-maxzoom 15] [--ibge 4314902_PORTO_ALEGRE.zip]
 
 Saída (pasta --out):
   graph.npz        malha viária para carro (cruzamentos, trechos com tempo, distância e traçado)
   geoindex.json.gz ruas e números de casa para achar endereços sem internet
   basemap.pmtiles  fundo do mapa (recorte do mapa-múndi diário do Protomaps)
+  ibge.json.gz     endereços de Porto Alegre do IBGE (CNEFE), com --ibge <zip do município>
   info.json        versão, data dos dados e contagens
 
 Dados © colaboradores do OpenStreetMap (ODbL). Requer: pip install osmium pmtiles numpy scipy httpx
@@ -28,6 +29,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import ibge  # noqa: E402
 from app.config import POA_BBOX, RMPA_BBOX  # noqa: E402
 from app.streetnames import core_key, full_key, house_number  # noqa: E402
 
@@ -401,6 +403,22 @@ def build_basemap(out: Path, maxzoom: int) -> dict:
     return {"tiles": len(datas), "protomaps_build": key, "basemap_maxzoom": maxzoom}
 
 
+# ------------------------------------------------------------------ endereços do IBGE
+IBGE_MINIMUM = 150_000      # Porto Alegre tem ~290 mil endereços distintos: menos que isso é arquivo quebrado
+
+
+def build_ibge(zip_path: Path, out: Path, minimum: int = IBGE_MINIMUM) -> dict:
+    rows, base_date = ibge.read_cnefe(zip_path)
+    index = ibge.build_index(rows, base_date)
+    if index["addresses"] < minimum:
+        raise SystemExit(f"Base do IBGE com só {index['addresses']} endereços (mínimo {minimum}): pacote não gerado.")
+    with gzip.open(out / ibge.FILE, "wt", encoding="utf-8") as f:
+        json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"IBGE (base de {base_date}): {index['addresses']} endereços em {len(index['streets'])} ruas, "
+          f"{(out / ibge.FILE).stat().st_size / 1e6:.1f} MB")
+    return {"date": base_date, "addresses": index["addresses"], "streets": len(index["streets"]), "source": ibge.SOURCE}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pbf", required=True, type=Path)
@@ -409,13 +427,18 @@ def main():
     ap.add_argument("--no-basemap", action="store_true")
     ap.add_argument("--basemap-maxzoom", type=int, default=15)
     ap.add_argument("--basemap-from", type=Path, help="pasta de um pacote anterior com basemap.pmtiles")
+    ap.add_argument("--ibge", type=Path, help="zip do CNEFE do município (endereços do IBGE)")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
+    base = build_ibge(a.ibge, a.out) if a.ibge else None     # primeiro: rápido, e falha antes do resto
     car_ways, named, addrs, poa_rings, hoods = read_osm(a.pbf)
     info = {"format": 1, "version": a.version, "built": date.today().isoformat(),
             "source": "© colaboradores do OpenStreetMap (ODbL)", "region": "Porto Alegre e região metropolitana"}
     info |= build_graph(car_ways, a.out)
     del car_ways
+    if base:
+        info["ibge"] = base
+        info["source"] += " · " + ibge.SOURCE
     info |= build_geoindex(named, addrs, poa_rings, hoods, a.out)
     if a.basemap_from:      # reaproveita um fundo já recortado (o mapa-múndi muda pouco de um dia para outro)
         import shutil

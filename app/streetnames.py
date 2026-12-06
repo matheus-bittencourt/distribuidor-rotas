@@ -95,6 +95,22 @@ def house_number(s: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def initials_match(q: list[str], c: list[str]) -> bool:
+    """Mesmas palavras na mesma ordem, aceitando inicial de uma letra no lugar da palavra ("j" = "jacob")."""
+    if len(q) != len(c) or q == c or not any(len(w) == 1 for w in q + c):
+        return False
+    return all(a == b or (len(a) == 1 and b.startswith(a)) or (len(b) == 1 and a.startswith(b)) for a, b in zip(q, c))
+
+
+_CEP = re.compile(r"\bCEP\W{0,3}(\d{2}\.?\d{3}-?\d{3})\b|\b(\d{2}\.?\d{3}-\d{3})\b", re.I)
+
+
+def find_cep(text: str) -> str:
+    """CEP citado no endereço, só os 8 algarismos ('' se não houver)."""
+    m = _CEP.search(text or "")
+    return re.sub(r"\D", "", m[1] or m[2]) if m else ""
+
+
 def parse_query(query: str) -> tuple[str, int | None]:
     """'Rua X, 123, Bairro, Porto Alegre, RS' -> ('Rua X', 123). Aceita também 'Rua X 123, ...'."""
     parts = [p.strip() for p in query.split(",") if p.strip()]

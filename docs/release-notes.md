@@ -8,4 +8,4 @@ Executável Windows para uso isolado (pen drive).
 - Ao abrir, sem nenhuma lista carregada, o app procura uma versão nova do mapa (manifesto assinado). Dá para desligar na tela.
 - O executável não é assinado digitalmente: o Windows pode pedir confirmação na primeira vez.
 
-Dados do mapa © colaboradores do OpenStreetMap (ODbL). Fundo do mapa: Protomaps.
+Endereços: IBGE, CNEFE – Censo 2022. Dados do mapa © colaboradores do OpenStreetMap (ODbL). Fundo do mapa: Protomaps.

@@ -253,12 +253,13 @@ function guideInit() {
 // ------------------------------------------------------------------ pacote de mapa: versão e atualização
 // A verificação só acontece sem lista aberta e só baixa o manifesto: nenhum dado de entrega sai daqui.
 const fmtMB = (b) => `${Math.max(1, Math.round(b / 1e6))} MB`;
-const fmtVer = (v) => { const m = /^(\d{4})\.(\d{2})\.(\d{2})/.exec(v || ""); return m ? `${m[3]}/${m[2]}/${m[1]}` : v || ""; };
+const fmtVer = (v) => { const m = /^(\d{4})[.-](\d{2})[.-](\d{2})/.exec(v || ""); return m ? `${m[3]}/${m[2]}/${m[1]}` : v || ""; };
 const LATER_KEY = "distribuidor.mapa.depois";
 
 function renderFoot(s) {
   const i = s.installed;
-  $("foot-map").textContent = i ? `Mapa offline: dados de ${fmtVer(i.version)} · © colaboradores do OpenStreetMap` : "Mapa offline não instalado";
+  const base = i?.ibge?.date ? `Endereços: IBGE, Censo 2022 (base de ${fmtVer(i.ibge.date)})` : "sem a base de endereços do IBGE";
+  $("foot-map").textContent = i ? `Mapa offline: dados de ${fmtVer(i.version)} · ${base} · © colaboradores do OpenStreetMap` : "Mapa offline não instalado";
   const net = $("foot-net"); net.replaceChildren();
   if (s.isolated) net.append(el("span", { class: "on" }, "Modo isolado ativo"), ": nenhuma conexão sai deste computador");
   else net.append("Modo de desenvolvimento: conexões externas permitidas");
@@ -295,10 +296,11 @@ async function mapInit() {
   if (!c) return;
   if (c.state === "available") {
     const first = !s.installed;
+    const base = c.ibge && c.ibge > (c.installed_ibge || "") ? ` Inclui a base de endereços do IBGE de ${fmtVer(c.ibge)}.` : "";
     banner({
-      title: first ? "Baixe o mapa offline para começar" : "Existe uma atualização do mapa disponível",
-      detail: first ? `Ruas e endereços de Porto Alegre, ${fmtMB(c.size)}. Depois disso o app funciona sem internet.`
-        : `Dados de ${fmtVer(c.version)}, ${fmtMB(c.size)}. O mapa atual (${fmtVer(c.installed)}) continua valendo até terminar.`,
+      title: first ? "Baixe o mapa offline para começar" : base && c.version === c.installed ? "Existe uma base de endereços mais nova" : "Existe uma atualização do mapa disponível",
+      detail: (first ? `Ruas e endereços de Porto Alegre, ${fmtMB(c.size)}. Depois disso o app funciona sem internet.`
+        : `Dados de ${fmtVer(c.version)}, ${fmtMB(c.size)}. O mapa atual (${fmtVer(c.installed)}) continua valendo até terminar.`) + base,
       go: downloadMap, goLabel: first ? "Baixar mapa" : "Baixar", later: !first,
     });
   } else if (!s.installed) {
@@ -1308,10 +1310,11 @@ function fillBody(body, d, mostApprox) {
   const rows = d.stops.map((s) => {
     const multi = s.n_deliveries > 1, approx = !mostApprox && s.precision === "aproximado";
     const mark = el("span", { class: "approx" }, " ", icon("alert"), " aproximada");
+    const byCep = (note) => (note ? el("span", { class: "bycep" }, icon("alert"), ` ${note}`) : "");   // rua deduzida pelo CEP
     // Várias entregas: cada uma é um bloco (nome, endereço, código) com linha própria no cartão do celular (--r).
     const cell = (cls, pick, single) => el("td", { class: cls },
-      multi ? s.deliveries.map((x, j) => el("div", { class: "d", style: `--r:${3 * j}` }, pick(x), cls === "c-addr" && j === 0 && approx ? mark.cloneNode(true) : "")) : single,
-      !multi && cls === "c-addr" && approx ? mark : "");
+      multi ? s.deliveries.map((x, j) => el("div", { class: "d", style: `--r:${3 * j}` }, pick(x), cls === "c-addr" && j === 0 && approx ? mark.cloneNode(true) : "", cls === "c-addr" ? byCep(x.note) : "")) : single,
+      !multi && cls === "c-addr" && approx ? mark : "", !multi && cls === "c-addr" ? byCep(s.note) : "");
     return el("tr", multi ? { class: "multi", style: `--span:${3 * s.n_deliveries}` } : {},
       el("td", { class: "num c-n" }, el("span", { class: "ord", style: `--rc:${color(d.index)}` }, String(s.order)), multi ? el("span", { class: "badge" }, `${s.n_deliveries}×`) : ""),
       cell("c-name", (x) => el("span", {}, seqTag(x), " ", x.name), el("span", {}, seqTag(s.deliveries[0]), " ", s.name)), cell("c-addr", (x) => x.address, s.address), cell("c-code", (x) => x.code, s.code),
@@ -1390,7 +1393,7 @@ function touchGuard(map, host) {
 }
 // Fundo do mapa: o do pacote offline; sem ele, o servidor do OSM (só fora do modo isolado).
 function addBasemap(map) {
-  const attribution = '© <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>';
+  const attribution = '© <a href="https://openstreetmap.org/copyright">OpenStreetMap</a> · Endereços: IBGE';
   if (state.cfg.basemap && window.protomapsL) {
     protomapsL.leafletLayer({ url: "/mapa/basemap.pmtiles", flavor: "light", lang: "pt", maxDataZoom: 15, attribution: `${attribution} · Protomaps` }).addTo(map);
   } else if (!state.cfg.offline) {

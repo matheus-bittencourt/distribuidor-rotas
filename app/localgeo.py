@@ -1,6 +1,10 @@
 """Geocodificador offline: acha o endereço no índice de ruas e números do pacote de mapa, sem internet.
 
-Ordem: nome completo igual -> miolo do nome igual (sem 'Rua'/'Av.', títulos e preposições) -> nome
+A fonte principal é a base de endereços do IBGE (`ibge.py`), quando o pacote a traz; o índice do
+OpenStreetMap completa o que ela não tem. Ordem: número exato no IBGE -> número exato no OSM -> vizinho
+do mesmo lado no IBGE -> posição "exata" no OSM -> aproximada no IBGE -> aproximada no OSM.
+
+No índice do OSM: nome completo igual -> miolo do nome igual (sem 'Rua'/'Av.', títulos e preposições) -> nome
 parecido. Com número: o mesmo número no índice, ou interpolado entre os vizinhos da mesma rua
 ('exato'); sem números por perto, o meio da rua ('aproximado').
 """
@@ -13,23 +17,23 @@ import math
 from collections import defaultdict
 from pathlib import Path
 
+from . import ibge
+from .config import RMPA_CITIES
 from .geocode import Geo
-from .streetnames import core_key, full_key, neighbourhood_parts, parse_query, split_number, street_type
+from .streetnames import (core_key, full_key, initials_match, neighbourhood_parts, parse_query, split_number,
+                          street_type, strip_accents)
 
 EXACT_GAP = 200      # vizinhos até 200 números de distância: interpolação confiável
 NEAR_GAP = 300       # número mais próximo até 300 adiante/atrás: usa ele, como aproximado
 FUZZY = 0.86
-
-
-def _initials_match(q: list[str], c: list[str]) -> bool:
-    """Mesmas palavras na mesma ordem, aceitando inicial de uma letra no lugar da palavra ("j" = "jacob")."""
-    if len(q) != len(c) or q == c or not any(len(w) == 1 for w in q + c):
-        return False
-    return all(a == b or (len(a) == 1 and b.startswith(a)) or (len(b) == 1 and a.startswith(b)) for a, b in zip(q, c))
+_OTHER_CITIES = {strip_accents(c).lower() for c in RMPA_CITIES} - {"porto alegre"}
 
 
 class LocalGeocoder:
+    uses_cep = True      # geocode() aceita o CEP da lista
+
     def __init__(self, folder: Path):
+        self.ibge = ibge.IbgeIndex(folder) if (Path(folder) / ibge.FILE).exists() else None
         with gzip.open(Path(folder) / "geoindex.json.gz", "rt", encoding="utf-8") as f:
             data = json.load(f)
         self.streets = data["streets"]
@@ -70,7 +74,7 @@ class LocalGeocoder:
         qw = core.split()
         pool = set().union(*(self.by_word.get(w[:4], set()) for w in qw if len(w) > 2))
         # iniciais: "A J Renner" = "Antônio Jacob Renner", "Francisco R Simch" = "Francisco Rodolfo Simch"
-        hit = keep(i for c in sorted(pool) if _initials_match(qw, c.split()) for i in self.by_core[c])
+        hit = keep(i for c in sorted(pool) if initials_match(qw, c.split()) for i in self.by_core[c])
         if hit:
             return hit, False
         near = difflib.get_close_matches(core, list(pool), n=3, cutoff=FUZZY)
@@ -119,7 +123,43 @@ class LocalGeocoder:
                     return best[1], best[2], "aproximado", side
         return s["ctr"][0], s["ctr"][1], "aproximado", "estimada"
 
-    def geocode(self, query: str, wide: bool = False) -> Geo | None:
+    def geocode(self, query: str, wide: bool = False, cep: str = "") -> Geo | None:
+        osm = self._osm(query, wide)
+        hit = self._ibge(query, cep)
+        if hit is None:
+            return osm
+        found = Geo(hit.lat, hit.lon, "exato" if hit.kind in ("numero", "lado") else "aproximado", "Porto Alegre",
+                    {"numero": "numero", "lado": "lado"}.get(hit.kind, "estimada"),
+                    f"localizada pelo CEP: {hit.name} (confira o nome da rua)" if hit.by_cep_name else "")
+        if hit.kind == "numero" or hit.by_cep_name or osm is None or not osm.city:
+            return found
+        # com o CEP confirmando a rua, um ponto do OSM longe dali é outra rua de mesmo nome
+        far = hit.by_cep and hit.kind != "rua" and ibge.metres((hit.lat, hit.lon), (osm.lat, osm.lon)) > ibge.COMPACT
+        if not far:
+            if osm.side == "numero":
+                return osm
+            if found.precision != "exato" and osm.precision == "exato":
+                return osm
+        return found
+
+    def _ibge(self, query: str, cep: str):
+        """Busca na base do IBGE (só Porto Alegre). Aceita o número colado no nome ("Rua X 123")."""
+        if self.ibge is None:
+            return None
+        hoods = neighbourhood_parts(query)
+        if any(strip_accents(p).lower().split("/")[0].strip() in _OTHER_CITIES for p in hoods):
+            return None
+        street, num = parse_query(query)
+        if not street:
+            return None
+        hood = ",".join(p.split("/")[0] for p in hoods)
+        hit = self.ibge.lookup(street, num, cep, hood)
+        sp = split_number(street) if num is None else None
+        if sp and (hit is None or hit.by_cep_name):
+            hit = self.ibge.lookup(sp[0], sp[1], cep, hood) or hit
+        return hit
+
+    def _osm(self, query: str, wide: bool = False) -> Geo | None:
         street, num = parse_query(query)
         if not street:
             return None

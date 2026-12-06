@@ -24,6 +24,7 @@ from . import intimacoes, templates
 from .config import RMPA_CITIES, SETTINGS
 from .models import ExtractReport, RawEntry, Stop
 from .sanitize import clean_value, is_sensitive_header, mask_text, norm_header, strip_accents
+from .streetnames import find_cep
 
 Progress = Callable[[str], None]
 
@@ -420,7 +421,7 @@ def _to_stops(entries: list[RawEntry], rep: ExtractReport) -> list[Stop]:
             seen.add(e.code)
         display = e.address + (f" ({e.complement})" if e.complement else "")
         s = Stop(id=len(stops), name=e.name or "(sem nome)", address=display,
-                 query=to_query(e.query or e.address), code=e.code, pages=list(e.pages))
+                 query=to_query(e.query or e.address), code=e.code, pages=list(e.pages), cep=find_cep(e.address))
         city = other_city(e.address)
         if city:
             s.status, s.reason = "revisar", f"fora de Porto Alegre ({city}): entregas só na capital"

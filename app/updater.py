@@ -98,9 +98,12 @@ def check(force: bool = False) -> dict:
             raise ValueError("assinatura do manifesto não confere")
         man = json.loads(raw)
         cur = installed_version()
-        new = {"state": "available" if (cur is None or man["version"] > cur) else "current",
+        base, mine = man.get("ibge", ""), ((mapdata.info() or {}).get("ibge") or {}).get("date", "")
+        # versão nova do mapa, ou a mesma trazendo uma base de endereços do IBGE mais nova (nunca volta o mapa)
+        newer = cur is None or man["version"] > cur or (man["version"] == cur and base > mine)
+        new = {"state": "available" if newer else "current",
                "version": man["version"], "size": man["size"], "built": man.get("built", ""),
-               "installed": cur, "manifest": man}
+               "installed": cur, "ibge": base, "installed_ibge": mine, "manifest": man}
     except (httpx.HTTPError, OSError) as exc:
         new = {"state": "offline", "detail": type(exc).__name__}
     except Exception as exc:
@@ -143,11 +146,11 @@ def install_zip(zip_path: Path, version: str) -> Path:
     if missing:
         shutil.rmtree(tmp, ignore_errors=True)
         raise ValueError(f"pacote incompleto: faltam {', '.join(missing)}")
+    prev = installed_version() if (root / "atual.txt").exists() else None
     final = root / version
     if final.exists():
         shutil.rmtree(final)
     tmp.rename(final)
-    prev = installed_version() if (root / "atual.txt").exists() else None
     tmp_cur = root / "atual.txt.tmp"
     tmp_cur.write_text(version, encoding="utf-8")
     os.replace(tmp_cur, root / "atual.txt")          # troca atômica: ou a versão velha, ou a nova
