@@ -10,7 +10,7 @@ class Stop:
     address: str            # como será exibido ao entregador
     query: str              # o que vai para o geocodificador
     code: str = ""          # código de rastreio (único por entrega)
-    status: str = "pendente"  # pendente | ok | revisar | descartado
+    status: str = "pendente"  # pendente | ok | revisar | descartado | risco
     lat: float | None = None
     lon: float | None = None
     precision: str = ""     # exato | aproximado | manual
@@ -23,6 +23,8 @@ class Stop:
     file: str = ""          # nome desse arquivo
     cep: str = ""           # CEP citado na lista (8 algarismos), usado pelo mapa offline
     note: str = ""          # aviso para conferir a posição (ex.: rua deduzida pelo CEP)
+    risk: str = ""          # zona de risco que pegou esta entrega (riskzones.py)
+    risk_pick: str = ""     # decisão da revisão, só para o dia: "incluir" | "excluir"
 
     def __post_init__(self):
         if not self.src_query:
@@ -33,6 +35,7 @@ class Stop:
             "id": self.id, "name": self.name, "address": self.address, "code": self.code, "file": self.file,
             "status": self.status, "lat": self.lat, "lon": self.lon,
             "precision": self.precision, "reason": self.reason, "zone": self.zone, "note": self.note,
+            "risk": self.risk, "risk_pick": self.risk_pick,
             "pages": [p + 1 for p in self.pages],  # numeração do PDF original, começando em 1
         }
 

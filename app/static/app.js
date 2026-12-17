@@ -199,6 +199,7 @@ async function init() {
   guideInit();
   mapInit();
   zonesInit(p.pedstart);
+  riskInit();
   numInit();
 }
 
@@ -441,8 +442,9 @@ function renderIngest(j) {
   );
   renderReview(j.review);
   state.leftOut = j.left_out; state.discarded = j.discarded || [];
+  state.risk = j.risk || []; state.riskIncluded = j.risk_included || [];
   renderLeftOut();
-  show("s2"); setStep(2); zonesOnIngest();
+  show("s2"); setStep(2); zonesOnIngest(); if (typeof riskOnIngest === "function") riskOnIngest();
   state.ingestSeq = (state.ingestSeq || 0) + 1;
   if (state.seedList) {      // só na abertura da lista: depois disso, o campo é do operador
     state.seedList = false;
@@ -453,13 +455,15 @@ function renderIngest(j) {
 
 // Intimações que não entram em nenhuma rota: um PDF só, com as páginas originais, para imprimir.
 function renderLeftOut() {
-  const c = state.leftOut || {}, gone = state.discarded || [];
-  const d = c.descartado || 0, r = c.revisar || 0, n = d + r, href = `/api/jobs/${state.job}/paginas.pdf?fora=1`;
-  show("left-out", n > 0 || gone.length > 0);
-  const parts = [...(d ? [`${d} descartada${d > 1 ? "s" : ""}`] : []), ...(r ? [`${r} sem resolver na revisão`] : [])];
+  const c = state.leftOut || {}, gone = state.discarded || [], risky = state.risk || [], back = state.riskIncluded || [];
+  const d = c.descartado || 0, z = c.risco || 0, r = c.revisar || 0, n = d + z + r, href = `/api/jobs/${state.job}/paginas.pdf?fora=1`;
+  show("left-out", n > 0 || gone.length > 0 || back.length > 0);
+  const parts = [...(d ? [`${d} descartada${d > 1 ? "s" : ""}`] : []), ...(z ? [`${z} em zona de risco`] : []), ...(r ? [`${r} sem resolver na revisão`] : [])];
   const txt = n ? `${n} intimaç${n > 1 ? "ões não entram" : "ão não entra"} nas rotas: ${parts.join(" e ")}.` : "";
   const extra = n && c.sem_pdf ? ` ${c.sem_pdf} sem página em PDF ${c.sem_pdf > 1 ? "não saem" : "não sai"} na impressão.` : "";
-  $("left-out-text").textContent = txt ? txt + extra : gone.length ? `${gone.length} entrega${gone.length > 1 ? "s descartadas" : " descartada"}.` : "";
+  const noPdf = [...(gone.length ? [`${gone.length} descartada${gone.length > 1 ? "s" : ""}`] : []), ...(risky.length ? [`${risky.length} em zona de risco`] : [])];
+  $("left-out-text").textContent = txt ? txt + extra
+    : noPdf.length ? `${noPdf.join(" e ")}.` : back.length ? "Nenhuma entrega fora das rotas." : "";
   $("left-out-pdf").href = $("pdf-out").href = href;
   show("left-out-pdf", n > 0); show("pdf-out", n > 0);
   $("discarded-list").replaceChildren(...gone.map((s) => el("li", {},
@@ -472,7 +476,9 @@ function renderLeftOut() {
       state.lastDiscard = null; await refresh();
       $("review-list").querySelector(`.row[data-id="${s.id}"] input`)?.focus();
       announce(`${s.name} voltou para a revisão`);
-    } }, "Devolver à revisão"))));
+    } }, "Devolver à revisão"))),
+    ...risky.map((s) => riskItem(s, "incluir", `Incluir ${s.name} na rota só hoje`, "Incluir mesmo assim (só hoje)", `${s.name} entra nas rotas de hoje`)),
+    ...back.map((s) => riskItem(s, "excluir", `Tirar ${s.name} das rotas de novo`, "Voltar para zona de risco", `${s.name} voltou para a zona de risco`)));
   const slot = $("summary-out");
   if (slot) {
     slot.hidden = !n;
@@ -481,6 +487,20 @@ function renderLeftOut() {
 }
 
 async function refresh() { renderIngest(await api(`/api/jobs/${state.job}`)); }
+
+// Entrega em zona de risco: fica fora do dia, ou entra só hoje (a decisão não é salva para outras listas).
+function riskItem(s, choice, label, text, done) {
+  const tag = choice === "incluir" ? "Zona de risco" : "Incluída hoje, em zona de risco";
+  return el("li", { "data-id": String(s.id) },
+    el("span", {}, el("strong", {}, s.name), " ", el("span", { class: "risk-tag" }, `${tag}${s.risk ? `: ${s.risk}` : ""}`),
+      el("span", { class: "muted" }, [s.address, s.code, s.pages?.length ? `página ${s.pages[0]}` : ""].filter(Boolean).join(" · "))),
+    el("button", { class: "link", "aria-label": label, onclick: async () => {
+      try {
+        await api(`/api/jobs/${state.job}/stops/${s.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ risk: choice }) });
+      } catch (e) { announce(e.message); $("left-out-text").textContent = e.message; return; }
+      await refresh(); announce(done);
+    } }, text));
+}
 
 function renderReview(list) {
   const undo = state.lastDiscard;
@@ -512,6 +532,9 @@ function renderReview(list) {
       el("div", {}, el("div", { class: "who" }, s.name), el("div", { class: "why" }, s.reason), ...(pg ? [pg] : [])),
       addr, coords,
       el("div", { class: "btns" },
+        ...(s.risk && s.lat != null ? [
+          el("button", { onclick: () => act({ risk: "incluir" }, `${s.name} entra nas rotas de hoje`) }, "Incluir na rota"),
+          el("button", { class: "ghost danger", onclick: () => act({ risk: "excluir" }, `${s.name} foi para a zona de risco`) }, "Zona de risco")] : []),
         el("button", { onclick: () => act({ address: addr.value }, `Endereço de ${s.name} procurado de novo`) }, "Buscar"),
         el("button", { onclick: () => (coords.value.trim() ? act({ coords: coords.value }, `Coordenadas de ${s.name} usadas`) : ((err.textContent = "Cole as coordenadas no formato lat, lon."), (err.hidden = false), coords.focus())) }, "Usar coords"),
         el("button", { class: "ghost danger", onclick: () => act({ discard: true }, `${s.name} descartado. O botão Desfazer está no lugar da entrega.`, true) }, "Descartar")),
@@ -1006,6 +1029,7 @@ function summarySheet(r) {
       ...(dr.some((d) => d.mode === "pe" && !d.group) ? [line("Entregador a pé (Centro)", `${dr.find((d) => d.mode === "pe" && !d.group).deliveries} entregas`)] : []),
       line("Posições aproximadas", `${approx} de ${all.length} paradas (só a rua foi localizada)`),
       line("Entregas de fora das rotas", `${r.unrouted.length} para revisar`),
+      ...(r.risk?.out || r.risk?.included ? [line("Zona de risco", `${r.risk.out} fora do dia${r.risk.included ? ` · ${r.risk.included} incluída${r.risk.included > 1 ? "s" : ""} só hoje` : ""}`)] : []),
       ...(r.manual_moves ? [line("Paradas movidas à mão", String(r.manual_moves))] : []),
       line("Como foi calculado", `${r.matrix.startsWith("estimativa") ? "tempos e km estimados em linha reta" : "tempos e km pelas ruas"}${(r.traffic || 1) > 1 ? `, deslocamento com +${Math.round((r.traffic - 1) * 100)}% de trânsito` : ""} · folga de ${Math.round((r.tolerance_seconds ?? 0) / 60)} min por entrega`))),
     el("table", {}, el("thead", {}, el("tr", {}, ...["Linha", "Entregador", "Zona", "Paradas", "Entregas", "Tempo", "Km"].map((h) => el("th", {}, h)))),
@@ -1140,6 +1164,9 @@ function renderResult(r, opts = {}) {
     ...(r.stamp_failed?.length ? [el("p", { class: "alert-line" }, icon("alert"), " ",
       `${r.stamp_failed.length} ${r.stamp_failed.length > 1 ? "intimações vão sair" : "intimação vai sair"} sem número no envelope (não achei espaço livre ao lado do destinatário). Página${r.stamp_failed.length > 1 ? "s" : ""} do PDF original: ${r.stamp_failed.slice(0, 30).join(", ")}${r.stamp_failed.length > 30 ? "…" : ""}.`)] : []),
     el("p", { class: "alert-line", id: "summary-out", hidden: "" }),
+    ...(r.risk?.areas ? [el("p", { class: "hint" }, r.risk.avoided
+      ? "O km foi calculado desviando das zonas de risco desenhadas. O link do Google Maps pode passar por elas."
+      : "O km não desvia das zonas de risco: isso só acontece com o mapa offline de ruas. O link do Google Maps também pode passar por elas.")] : []),
     ...(r.unrouted.length && !state.leftOut?.revisar ? [el("p", { class: "alert-line" }, icon("alert"), " ",
       `${r.unrouted.length} entrega${r.unrouted.length > 1 ? "s ficaram" : " ficou"} de fora destas rotas. `, reviewBtn)] : []),
   );
@@ -1508,7 +1535,7 @@ async function wipe() {
   try { sessionStorage.removeItem(JOB_KEY); } catch {}
   clearSent(); clearWho();
   state.routes.forEach((o) => o.layers.forEach((l) => l.remove())); state.routes = [];
-  resetPanels(); show("wipe", false); setHasJob(false); state.lastDiscard = null; zonesOnIngest();
+  resetPanels(); show("wipe", false); setHasJob(false); state.lastDiscard = null; zonesOnIngest(); if (typeof riskOnIngest === "function") riskOnIngest();
   setStatus("s1status", "Pronto: lista, nomes, endereços e rotas foram apagados da memória. O elenco salvo neste navegador não foi tocado.", "ok");
   announce("Dados da sessão apagados");
 }

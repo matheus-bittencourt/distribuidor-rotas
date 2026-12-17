@@ -35,3 +35,11 @@ def _isolated_address_memory(tmp_path, monkeypatch):
     from app import addrmemory
 
     monkeypatch.setattr(addrmemory, "PATH", tmp_path / "enderecos.json")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_risk_zones(tmp_path, monkeypatch):
+    """Cada teste usa seu próprio arquivo de zonas de risco (nunca o data/zonas-risco.json de verdade)."""
+    from app import riskzones
+
+    monkeypatch.setattr(riskzones, "PATH", tmp_path / "zonas-risco.json")

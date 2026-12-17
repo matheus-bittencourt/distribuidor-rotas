@@ -49,7 +49,7 @@ def test_pdf_de_fora_traz_descartadas_e_sem_resolver(monkeypatch):
     stops = jobs.get(jid).stops
     assert client.patch(f"/api/jobs/{jid}/stops/{stops[0].id}", json={"discard": True}).status_code == 200
     stops[2].status = "revisar"
-    assert client.get(f"/api/jobs/{jid}").json()["left_out"] == {"descartado": 1, "revisar": 1, "sem_pdf": 0}
+    assert client.get(f"/api/jobs/{jid}").json()["left_out"] == {"descartado": 1, "risco": 0, "revisar": 1, "sem_pdf": 0}
     r = client.get(f"/api/jobs/{jid}/paginas.pdf?fora=1")
     assert r.status_code == 200 and "intimacoes-de-fora.pdf" in r.headers["content-disposition"]
     pages = PdfReader(io.BytesIO(r.content)).pages      # uma folha separadora antes de cada grupo
@@ -75,7 +75,7 @@ def test_descartadas_vem_com_nome_para_poder_devolver(monkeypatch):
 
 def test_sem_nada_de_fora_nao_ha_pdf(monkeypatch):
     jid = _job(monkeypatch)
-    assert client.get(f"/api/jobs/{jid}").json()["left_out"] == {"descartado": 0, "revisar": 0, "sem_pdf": 0}
+    assert client.get(f"/api/jobs/{jid}").json()["left_out"] == {"descartado": 0, "risco": 0, "revisar": 0, "sem_pdf": 0}
     assert client.get(f"/api/jobs/{jid}/paginas.pdf?fora=1").status_code == 404
 
 
@@ -83,4 +83,4 @@ def test_planilha_nao_conta_paginas_de_fora():
     jid = _send(("a.csv", _csv("Rua dos Andradas, 100;Ana;A1"), "text/csv"))
     _wait(jid)
     jobs.get(jid).stops[0].status = "descartado"
-    assert client.get(f"/api/jobs/{jid}").json()["left_out"] == {"descartado": 0, "revisar": 0, "sem_pdf": 1}
+    assert client.get(f"/api/jobs/{jid}").json()["left_out"] == {"descartado": 0, "risco": 0, "revisar": 0, "sem_pdf": 1}

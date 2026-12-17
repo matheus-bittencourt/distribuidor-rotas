@@ -106,12 +106,13 @@ def build_walk_matrix(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray, str]:
     return est[0], est[1], "estimativa"
 
 
-def build_matrix(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray, str]:
-    """(tempos em s, distâncias em m, origem dos números)."""
+def build_matrix(coords: np.ndarray, avoid: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, str]:
+    """(tempos em s, distâncias em m, origem dos números). `avoid`: contornos (lat, lon) de zonas de risco que o
+    caminho evita; só o cálculo pelas ruas do mapa offline sabe desviar (OSRM e estimativa ignoram)."""
     if SETTINGS.matrix == "local":
         try:
             from . import mapdata
-            T, D, ok = mapdata.router().matrix(coords)
+            T, D, ok = mapdata.router().matrix(coords, avoid=avoid)
             est_t, est_d = estimated_matrix(coords), estimated_dist_m(coords)
             # par sem caminho na malha (ponto isolado): mantém a estimativa por linha reta
             t = np.where(ok, np.rint(np.where(ok, T, 0)), est_t).astype(np.int64)
