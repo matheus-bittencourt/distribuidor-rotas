@@ -385,7 +385,7 @@ function setHasJob(on) {
 }
 function resetPanels() {
   state.result = null; state.sent = []; document.body.classList.remove("has-result"); placeGuide();
-  ["review-card", "s2", "s3", "map-card"].forEach((i) => show(i, false));
+  ["review-card", "left-out", "s2", "s3", "map-card"].forEach((i) => show(i, false));
   show("s1report", false); state.lastDiscard = null; $("empty-busy").hidden = true; setStatus("s2status", ""); setStep(1);
 }
 
@@ -440,6 +440,8 @@ function renderIngest(j) {
     ...r.notes.map((n) => el("p", { class: "hint" }, n)),
   );
   renderReview(j.review);
+  state.leftOut = j.left_out; state.discarded = j.discarded || [];
+  renderLeftOut();
   show("s2"); setStep(2); zonesOnIngest();
   state.ingestSeq = (state.ingestSeq || 0) + 1;
   if (state.seedList) {      // só na abertura da lista: depois disso, o campo é do operador
@@ -447,6 +449,35 @@ function renderIngest(j) {
     zonesReady.then(() => { if (!$("drivers").value.trim() && !zonesAlone()) generateList(); });
   }
   updatePlan();
+}
+
+// Intimações que não entram em nenhuma rota: um PDF só, com as páginas originais, para imprimir.
+function renderLeftOut() {
+  const c = state.leftOut || {}, gone = state.discarded || [];
+  const d = c.descartado || 0, r = c.revisar || 0, n = d + r, href = `/api/jobs/${state.job}/paginas.pdf?fora=1`;
+  show("left-out", n > 0 || gone.length > 0);
+  const parts = [...(d ? [`${d} descartada${d > 1 ? "s" : ""}`] : []), ...(r ? [`${r} sem resolver na revisão`] : [])];
+  const txt = n ? `${n} intimaç${n > 1 ? "ões não entram" : "ão não entra"} nas rotas: ${parts.join(" e ")}.` : "";
+  const extra = n && c.sem_pdf ? ` ${c.sem_pdf} sem página em PDF ${c.sem_pdf > 1 ? "não saem" : "não sai"} na impressão.` : "";
+  $("left-out-text").textContent = txt ? txt + extra : gone.length ? `${gone.length} entrega${gone.length > 1 ? "s descartadas" : " descartada"}.` : "";
+  $("left-out-pdf").href = $("pdf-out").href = href;
+  show("left-out-pdf", n > 0); show("pdf-out", n > 0);
+  $("discarded-list").replaceChildren(...gone.map((s) => el("li", {},
+    el("span", {}, el("strong", {}, s.name), el("span", { class: "muted" },
+      [s.address, s.code, s.pages?.length ? `página ${s.pages[0]}` : ""].filter(Boolean).join(" · "))),
+    el("button", { class: "link", "aria-label": `Devolver ${s.name} à revisão`, onclick: async () => {
+      try {
+        await api(`/api/jobs/${state.job}/stops/${s.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restore: true }) });
+      } catch (e) { announce(e.message); $("left-out-text").textContent = e.message; return; }
+      state.lastDiscard = null; await refresh();
+      $("review-list").querySelector(`.row[data-id="${s.id}"] input`)?.focus();
+      announce(`${s.name} voltou para a revisão`);
+    } }, "Devolver à revisão"))));
+  const slot = $("summary-out");
+  if (slot) {
+    slot.hidden = !n;
+    slot.replaceChildren(...(n ? [icon("alert"), ` ${txt} `, el("a", { href, target: "_blank", rel: "noopener" }, "Imprimir (PDF, nova aba)")] : []));
+  }
 }
 
 async function refresh() { renderIngest(await api(`/api/jobs/${state.job}`)); }
@@ -663,6 +694,13 @@ function updatePlan() {
     : `${stops} para ${d.length} entregador${d.length > 1 ? "es" : ""} · ${preset ? preset.label.toLowerCase() : `igualando ${BY_LABEL[by]} (${pct(b)})`} · ${tol} min de folga por entrega.`
       + (idle ? ` Mais entregadores que entregas: ${idle} ficaria${idle > 1 ? "m" : ""} sem rota.` : "");
   $("plan").classList.toggle("warn", !!idle);
+  if (typeof Z !== "undefined" && Z.list.length && state.okCount) {
+    if (!Z.use) $("plan").textContent += " Sem as zonas salvas.";
+    if (state.result && Z.use !== !!state.result.zones?.length) {
+      $("plan").textContent += ` As rotas na tela foram calculadas ${Z.use ? "sem" : "com"} as zonas: recalcule para valer.`;
+      $("plan").classList.add("warn");
+    }
+  }
   const bad = typeof zonesIncomplete === "function" ? zonesIncomplete() : [];
   if (bad.length) {
     $("plan").textContent = `A zona "${bad[0]}" ainda não tem entregador${bad.length > 1 ? ` (e mais ${bad.length - 1})` : ""}: escolha quem atende nela ou remova a zona.`;
@@ -673,7 +711,7 @@ function updatePlan() {
   if (!$("solve").classList.contains("armed")) $("solve").textContent = state.result ? "Recalcular rotas" : "Calcular rotas";
 }
 // Dá para calcular sem nenhum entregador quando há zonas desenhadas e eles não são exigidos.
-const zonesAlone = () => typeof Z !== "undefined" && Z.list.length > 0 && !Z.require;
+const zonesAlone = () => typeof Z !== "undefined" && Z.use && Z.list.length > 0 && !Z.require;
 function addMe() {
   if (!navigator.geolocation) return setStatus("s2status", "Este navegador não oferece localização.", "err");
   navigator.geolocation.getCurrentPosition((p) => {
@@ -715,7 +753,7 @@ async function solve() {
   savePrefs(); setStep(2);
   const btn = $("solve"); btn.dataset.busy = "1"; btn.disabled = true; show("s3", false);
   document.body.classList.remove("has-result"); placeGuide();
-  const t0 = Date.now(), budget = (state.cfg.solver_seconds || 30) + 15 + 10 * Z.list.length;
+  const t0 = Date.now(), budget = (state.cfg.solver_seconds || 30) + 15 + 10 * zonesPayload().length;
   // O contador muda a cada segundo na tela; o leitor de tela ouve só o início e o fim.
   ["s2status", "empty-busy"].forEach((id) => $(id).setAttribute("aria-live", "off"));
   announce(`Calculando as rotas. Costuma levar até ${budget} segundos.`);
@@ -731,7 +769,7 @@ async function solve() {
       balance_by: $("balance-by").value, zone_weight: parseFloat($("zone").value),
       tolerance_seconds: toleranceMin() * 60, km_tolerance: kmTolerance(), traffic: parseFloat($("traffic").value) || 1,
       pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: zStartPayload(Z.centro) },
-      zones: zonesPayload(), require_drivers: Z.require, parity: Z.parity, side_rules: Z.rules,
+      zones: zonesPayload(), require_drivers: Z.use && Z.require, parity: Z.use && Z.parity, side_rules: Z.rules,
     });
     try {   // lembra com qual predefinição este cálculo foi feito (para o veredito e para um recarregamento)
       const m = JSON.parse(sessionStorage.getItem(PRESET_KEY) || "{}");
@@ -1101,9 +1139,11 @@ function renderResult(r, opts = {}) {
     ...(eq.length > 1 && worst > 15 ? [outliers(eq, spreads, kt, usedPreset)] : []),
     ...(r.stamp_failed?.length ? [el("p", { class: "alert-line" }, icon("alert"), " ",
       `${r.stamp_failed.length} ${r.stamp_failed.length > 1 ? "intimações vão sair" : "intimação vai sair"} sem número no envelope (não achei espaço livre ao lado do destinatário). Página${r.stamp_failed.length > 1 ? "s" : ""} do PDF original: ${r.stamp_failed.slice(0, 30).join(", ")}${r.stamp_failed.length > 30 ? "…" : ""}.`)] : []),
-    ...(r.unrouted.length ? [el("p", { class: "alert-line" }, icon("alert"), " ",
+    el("p", { class: "alert-line", id: "summary-out", hidden: "" }),
+    ...(r.unrouted.length && !state.leftOut?.revisar ? [el("p", { class: "alert-line" }, icon("alert"), " ",
       `${r.unrouted.length} entrega${r.unrouted.length > 1 ? "s ficaram" : " ficou"} de fora destas rotas. `, reviewBtn)] : []),
   );
+  renderLeftOut();
   $("calc-notes").textContent = notes.join(" · ") + ".";
   const byStreet = r.drivers.some((d) => d.path);
   $("legend").textContent = "Cada cor é uma rota e o número marca a primeira parada dela. Círculo grande = partida; pino azul = chegada. "

@@ -5,7 +5,7 @@
 const ZONES_KEY = "distribuidor.zonas.v1";
 const ZCOLORS = ["#0f766e", "#b45309", "#1d4ed8", "#be185d", "#4d7c0f", "#7e22ce", "#b91c1c", "#0e7490"];
 const zcolor = (i) => ZCOLORS[i % ZCOLORS.length];
-const Z = { list: [], centro: { start: "", start_lat: null, start_lon: null }, require: false, parity: false, rules: [], stops: [], map: null, layers: [], stopLayer: null, builtin: null, pts: [], job: null, draft: null, edit: null, editMarkers: [] };
+const Z = { list: [], centro: { start: "", start_lat: null, start_lon: null }, require: false, parity: false, use: true, rules: [], stops: [], map: null, layers: [], stopLayer: null, builtin: null, pts: [], job: null, draft: null, edit: null, editMarkers: [] };
 
 let zonesLoaded;
 const zonesReady = new Promise((ok) => (zonesLoaded = ok));      // as zonas salvas já chegaram
@@ -16,7 +16,7 @@ const zClean = (v) => (Array.isArray(v) ? v : []).filter((z) => z && Array.isArr
 const zStartOf = (o) => ({ start: String(o?.start || ""), start_lat: o?.start_lat ?? null, start_lon: o?.start_lon ?? null });
 async function zLoad() {
   let fromServer = null;
-  try { const saved = await api("/api/zonas"); fromServer = zClean(saved.zones); Z.centro = zStartOf(saved.centro); Z.require = !!saved.require; Z.parity = !!saved.parity; Z.rules = saved.rules || []; } catch { /* servidor sem o arquivo: usa a reserva do navegador */ }
+  try { const saved = await api("/api/zonas"); fromServer = zClean(saved.zones); Z.centro = zStartOf(saved.centro); Z.require = !!saved.require; Z.parity = !!saved.parity; Z.use = saved.use !== false; Z.rules = saved.rules || []; } catch { /* servidor sem o arquivo: usa a reserva do navegador */ }
   let local = [];
   try { local = zClean(JSON.parse(localStorage.getItem(ZONES_KEY))); } catch {}
   if (fromServer && fromServer.length) Z.list = fromServer;
@@ -29,7 +29,7 @@ function zSave() {
   zSidesSoon();
   zTimer = setTimeout(async () => {
     const note = $("z-save");
-    try { await api("/api/zonas", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ zones: Z.list, centro: Z.centro, require: Z.require, parity: Z.parity, rules: Z.rules }) }); note.textContent = "Zonas salvas no arquivo data/zonas.json."; note.classList.remove("warnline"); }
+    try { await api("/api/zonas", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ zones: Z.list, centro: Z.centro, require: Z.require, parity: Z.parity, use: Z.use, rules: Z.rules }) }); note.textContent = "Zonas salvas no arquivo data/zonas.json."; note.classList.remove("warnline"); }
     catch (e) { note.textContent = `Não consegui salvar no arquivo (${e.message}). As zonas ficam só neste navegador.`; note.classList.add("warnline"); }
   }, 500);
 }
@@ -299,13 +299,15 @@ function zFillInfo() {
 }
 // Zonas sem nenhum entregador (da lista atual): enquanto houver, o cálculo fica bloqueado e a tela diz qual é.
 function zonesIncomplete() {
-  if (!Z.require) return [];
+  if (!Z.use || !Z.require) return [];
   const names = parseDrivers().map((d) => d.label);
   return Z.list.filter((zz) => !zz.labels.some((l) => names.includes(l))).map((zz) => zz.name.trim() || "sem nome");
 }
 function zSummary() {
   const n = Z.list.length, k = new Set(Z.list.flatMap((z) => z.labels)).size;
-  $("zones-summary").textContent = n ? `${n} zona${n > 1 ? "s" : ""} · ${k} entregador${k === 1 ? "" : "es"} nelas` : "nenhuma";
+  show("z-use", n > 0);
+  document.querySelectorAll('input[name="z-use"]').forEach((r) => (r.checked = (r.value === "1") === Z.use));
+  $("zones-summary").textContent = n && !Z.use ? `${n} zona${n > 1 ? "s" : ""} salva${n > 1 ? "s" : ""} · fora desta divisão` : n ? `${n} zona${n > 1 ? "s" : ""} · ${k} entregador${k === 1 ? "" : "es"} nelas` : "nenhuma";
   if (typeof updatePlan === "function" && state.cfg) updatePlan();
 }
 function zRender() { if (Z.map) zDrawPolygons(); zRenderList(); if (!Z.draft) zSetMode(false); }
@@ -316,7 +318,7 @@ function zSidesSoon() { clearTimeout(zSidesTimer); zSidesTimer = setTimeout(zSid
 const zDest = (n) => n || "fora das zonas";
 async function zSides() {
   const box = $("z-sides"), seq = ++zSidesSeq;
-  if (!Z.parity || !Z.list.length || !state.job) { box.hidden = true; box.replaceChildren(); return; }
+  if (!Z.use || !Z.parity || !Z.list.length || !state.job) { box.hidden = true; box.replaceChildren(); return; }
   let rows;
   try {
     rows = (await api(`/api/jobs/${state.job}/divisa`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
@@ -354,7 +356,7 @@ let zSplitTimer = null, zSplitKey = "";
 function zSplitSoon() { clearTimeout(zSplitTimer); zSplitTimer = setTimeout(zSplit, 600); }
 async function zSplit() {
   const box = $("z-split");
-  if (!Z.list.length || !state.job || !state.okCount || !state.cfg) { zSplitKey = ""; box.hidden = true; return; }
+  if (!Z.use || !Z.list.length || !state.job || !state.okCount || !state.cfg) { zSplitKey = ""; box.hidden = true; return; }
   const body = JSON.stringify({
     depot: { address: "" }, drivers: parseDrivers().map(({ label }) => ({ label })), parity: Z.parity, side_rules: Z.rules,
     pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false },
@@ -380,6 +382,7 @@ async function zSplit() {
 // ---- usado por app.js
 const zName = (z, i) => z.name.trim() || `Zona ${i + 1}`;
 function zonesPayload() {
+  if (!Z.use) return [];
   const names = parseDrivers().map((d) => d.label);
   return Z.list.map((z, i) => {
     const start = zStartPayload(z);
@@ -394,6 +397,10 @@ async function zonesInit(oldCentro) {
   $("z-require").checked = Z.require;
   $("z-require").addEventListener("change", () => { Z.require = $("z-require").checked; zSave(); zRenderList(); });
   zRenderCentro();
+  document.querySelectorAll('input[name="z-use"]').forEach((r) => r.addEventListener("change", () => {
+    Z.use = r.value === "1"; zSave(); zRenderList();
+    announce(Z.use ? "A divisão vai usar as zonas salvas" : "A divisão vai ser feita sem as zonas");
+  }));
   $("z-parity").checked = Z.parity;
   $("z-parity").addEventListener("change", () => { Z.parity = $("z-parity").checked; zSave(); zRenderList(); });
   $("ped-on").addEventListener("change", zSidesSoon);

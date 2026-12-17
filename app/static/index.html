@@ -136,6 +136,13 @@
     <div id="review-list" class="review"></div>
   </section>
 
+  <section class="panel" id="left-out" hidden>
+    <h2>Fora das rotas</h2>
+    <p class="lede" id="left-out-text" role="status"></p>
+    <ul class="out-list" id="discarded-list"></ul>
+    <div class="actions tight"><a class="btn ghost" id="left-out-pdf" href="#" target="_blank" rel="noopener"><svg class="i"><use href="#i-print"/></svg> Imprimir as de fora (PDF, nova aba)</a></div>
+  </section>
+
   <section class="panel" id="s2" hidden>
     <h2 tabindex="-1">Entregadores, partida e chegada</h2>
     <p class="lede">Defina de onde saem, onde as motos chegam e quem entrega. Depois, calcule.</p>
@@ -162,6 +169,12 @@
       <span id="drivers-count" class="hint"></span>
     </div>
     <p id="saved-note" class="hint" hidden>Elenco lembrado neste navegador. <button id="forget" class="link">Esquecer</button></p>
+
+    <fieldset class="presets" id="z-use" hidden>
+      <legend>Zonas salvas</legend>
+      <label class="preset"><input type="radio" name="z-use" value="1"> <span><strong>Usar as zonas salvas</strong><span class="muted">Cada zona fica com os entregadores dela; o resto é dividido entre os outros.</span></span></label>
+      <label class="preset"><input type="radio" name="z-use" value="0"> <span><strong>Sem zonas</strong><span class="muted">Ignora as zonas desenhadas; o entregador a pé no Centro, se marcado, continua. Vale até você trocar.</span></span></label>
+    </fieldset>
 
     <details class="adv" id="zones-box">
       <summary><span>Zonas por entregador</span><span id="zones-summary" class="muted"></span><svg class="i chev"><use href="#i-chevron"/></svg></summary>
@@ -277,6 +290,7 @@
             <button id="print-summary"><svg class="i"><use href="#i-print"/></svg> Imprimir resumo do dia</button>
             <label class="check" id="numerar-field" hidden><input type="checkbox" id="numerar" checked> Numerar os envelopes nos PDFs</label>
             <a id="pdf-all" data-pdf="" href="#" target="_blank" rel="noopener" hidden><svg class="i"><use href="#i-print"/></svg> Intimações de todas as rotas (PDF, nova aba)</a>
+            <a id="pdf-out" href="#" target="_blank" rel="noopener" hidden><svg class="i"><use href="#i-print"/></svg> Intimações fora das rotas (PDF, nova aba)</a>
             <a id="csv-all" href="#"><svg class="i"><use href="#i-download"/></svg> CSV de todas as rotas</a>
           </div>
         </details>

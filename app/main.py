@@ -33,9 +33,14 @@ from .solver import solve
 from .streetnames import find_cep
 
 STATIC = Path(__file__).parent / "static"
-MAX_UPLOAD = 25 * 1024 * 1024          # por arquivo
-MAX_UPLOAD_TOTAL = 100 * 1024 * 1024   # todos os arquivos de um envio
+MAX_UPLOAD = 500 * 1024 * 1024                # por arquivo
+MAX_UPLOAD_TOTAL = 2 * 1024 * 1024 * 1024     # todos os arquivos de um envio
 MAX_FILES = 20
+
+
+def _size_label(n: int) -> str:
+    gb = 1024 ** 3
+    return f"{n // gb} GB" if n >= gb and n % gb == 0 else f"{n // (1024 * 1024)} MB"
 
 app = FastAPI(title="Distribuidor de rotas (POC)")
 
@@ -337,13 +342,15 @@ async def upload(file: list[UploadFile] = File(...)):
         raise HTTPException(413, f"Arquivos demais (limite de {MAX_FILES} por envio).")
     blobs: list[tuple[str, bytes]] = []
     total = 0
+    for f in file:                  # o tamanho é conferido antes de ler o arquivo para a memória
+        size = f.size or 0
+        if size > MAX_UPLOAD:
+            raise HTTPException(413, f"{f.filename or 'Arquivo'}: grande demais (limite de {_size_label(MAX_UPLOAD)} por arquivo).")
+        total += size
+        if total > MAX_UPLOAD_TOTAL:
+            raise HTTPException(413, f"Os arquivos juntos passam do limite de {_size_label(MAX_UPLOAD_TOTAL)}.")
     for f in file:
         data = await f.read()
-        if len(data) > MAX_UPLOAD:
-            raise HTTPException(413, f"{f.filename or 'Arquivo'}: grande demais (limite de 25 MB por arquivo).")
-        total += len(data)
-        if total > MAX_UPLOAD_TOTAL:
-            raise HTTPException(413, "Os arquivos juntos passam do limite de 100 MB.")
         blobs.append((f.filename or "", data))
     job = jobs.create()
     job.n_files = len(blobs)
@@ -372,7 +379,31 @@ def _job(job_id: str) -> jobs.Job:
     return job
 
 
+def _left_out(job: jobs.Job) -> list:
+    """Entregas fora das rotas (descartadas ou ainda em revisão) que têm página no PDF original."""
+    return [s for s in job.stops if s.status in ("descartado", "revisar") and s.pages and s.src in job.sources]
+
+
+def _divider(text: str):
+    """Folha A4 que separa um grupo do outro no maço das intimações de fora."""
+    from pypdf import PageObject
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    page = PageObject.create_blank_page(width=595, height=842)
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica-Bold"), NameObject("/Encoding"): NameObject("/WinAnsiEncoding")})
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
+    stream = DecodedStreamObject()
+    raw = text.encode("cp1252").replace(b"(", b"\\(").replace(b")", b"\\)")
+    stream.set_data(b"BT /F1 28 Tf 60 620 Td (%s) Tj ET" % raw)
+    page[NameObject("/Contents")] = stream
+    return page
+
+
 def _summary(job: jobs.Job) -> dict:
+    out_stops = [s for s in job.stops if s.status in ("descartado", "revisar")]
+    with_pages = _left_out(job)
+    left = Counter(s.status for s in with_pages)
     counts: dict[str, int] = {}
     for s in job.stops:
         counts[s.status] = counts.get(s.status, 0) + 1
@@ -381,6 +412,7 @@ def _summary(job: jobs.Job) -> dict:
         "id": job.id, "state": job.state, "message": job.message, "error": job.error,
         "progress": list(job.progress), "counts": counts, "total": len(job.stops),
         "mapping": job.mapping_info, "files": job.files,
+        "left_out": {"descartado": left["descartado"], "revisar": left["revisar"], "sem_pdf": len(out_stops) - len(with_pages)},
         "report": None if rep is None else {
             "method": rep.method, "rows_read": rep.rows_read, "masked": rep.masked,
             "dropped_columns": sorted(set(rep.dropped_columns)), "skipped_lines": rep.skipped_lines,
@@ -394,6 +426,7 @@ def job_status(job_id: str):
     job = _job(job_id)
     out = _summary(job)
     out["review"] = [s.public() for s in job.stops if s.status == "revisar"]
+    out["discarded"] = [s.public() for s in job.stops if s.status == "descartado"]
     return out
 
 
@@ -1048,9 +1081,11 @@ def set_courier(job_id: str, body: WhoIn):
 
 
 @app.get("/api/jobs/{job_id}/paginas.pdf")
-def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, numerar: bool = True):
+def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, numerar: bool = True,
+              fora: bool = False):
     """Páginas das intimações de um entregador (ou de todos, um após o outro), na ordem da rota; com
-    `stop`, só as de uma entrega (para conferir o original na revisão). Com `numerar`, cada intimação de uma rota
+    `stop`, só as de uma entrega (para conferir o original na revisão); com `fora`, as das entregas que não entram
+    nas rotas (descartadas e sem resolver). Com `numerar`, cada intimação de uma rota
     leva o número dela na janela do envelope. Abre no navegador, que já oferece imprimir e salvar."""
     from pypdf import PdfReader, PdfWriter
 
@@ -1058,10 +1093,21 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
     if not job.sources:
         raise HTTPException(404, "Esta lista não veio de um PDF de intimações.")
     marks: dict[int, tuple[str, str]] = {}
+    dividers: dict[int, str] = {}           # entrega antes da qual entra uma folha separadora
     if stop is not None:
         if not 0 <= stop < len(job.stops):
             raise HTTPException(404, "Entrega não encontrada.")
         ids = [stop]
+    elif fora:
+        left = _left_out(job)
+        if not left:
+            raise HTTPException(404, "Nenhuma intimação ficou de fora das rotas.")
+        groups = [(label, [s.id for s in left if s.status == st])
+                  for st, label in (("descartado", "DESCARTADAS"), ("revisar", "SEM RESOLVER"))]
+        groups = [(label, g) for label, g in groups if g]
+        if len(groups) > 1:
+            dividers = {g[0]: f"{label} ({len(g)})" for label, g in groups}
+        ids = [i for _, g in groups for i in g]
     else:
         if job.result is None:
             raise HTTPException(409, "Resultado ainda não disponível.")
@@ -1079,6 +1125,8 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
             continue
         if s.src not in readers:
             readers[s.src] = PdfReader(io.BytesIO(job.sources[s.src]))
+        if i in dividers:
+            writer.add_page(_divider(dividers[i]))
         mark = marks.get(i)
         found = _slot(job, s, readers) if mark else None
         for p in s.pages:
@@ -1090,7 +1138,7 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
     buf = io.BytesIO()
     writer.write(buf)
     name = (f"intimacao-pagina-{job.stops[stop].pages[0] + 1}" if stop is not None
-            else "intimacoes" if driver is None else f"intimacoes-rota-{driver + 1}")
+            else "intimacoes-de-fora" if fora else "intimacoes" if driver is None else f"intimacoes-rota-{driver + 1}")
     return Response(buf.getvalue(), media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="{name}.pdf"'})
 
