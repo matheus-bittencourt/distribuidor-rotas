@@ -52,6 +52,7 @@ class SavedZones(BaseModel):
     require: bool = False                                               # exigir entregador em todas as zonas
     parity: bool = False                                                # separar lados par e ímpar nas divisas
     rules: list[SideRule] = Field(default_factory=list, max_length=2000)
+    use: bool = True                                                    # dividir usando as zonas (False = só os presets)
 
 
 def load() -> SavedZones:
