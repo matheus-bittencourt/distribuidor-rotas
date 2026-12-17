@@ -43,7 +43,7 @@ jobs:
             curl -fsSL -o mapa.zip "$url"
             echo "$sha  mapa.zip" | sha256sum -c
             mkdir -p "dist/DistribuidorRotas/mapa/$ver"
-            unzip -q mapa.zip -d "dist/DistribuidorRotas/mapa/$ver"
+            python -m zipfile -e mapa.zip "dist/DistribuidorRotas/mapa/$ver/"
             printf "%s" "$ver" > dist/DistribuidorRotas/mapa/atual.txt
           else
             echo "Ainda não há pacote de mapa publicado: o app oferece o download na primeira abertura."
