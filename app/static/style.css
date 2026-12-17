@@ -571,3 +571,13 @@ details.alerts[open] > summary svg:last-child { transform: rotate(180deg); }
 .move-table { width: 100%; margin: .5rem 0; } .move-table th, .move-table td { padding: .4rem .5rem; text-align: left; }
 .move-table thead th { color: var(--muted); font-weight: 600; } .move-table tbody th { font-family: var(--font-head); font-size: 1.0625rem; }
 dialog .actions { margin-top: 1rem; }
+
+/* Zonas de risco */
+#rmap { position: relative; height: min(55vh, 22rem); min-height: 14rem; border: 1px solid var(--line); border-radius: var(--radius); margin: .75rem 0; background: var(--field); }
+#rmap.drawing { cursor: crosshair; }
+#rmap.drawing::after { content: ""; position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 2px solid #b91c1c; border-radius: 50%; background: radial-gradient(#b91c1c 2px, transparent 3px); z-index: 900; pointer-events: none; }
+.rcard .zsw { background: #b91c1c; }
+.rcard.off { opacity: .75; }
+.rcard.off .zsw { background: transparent; border: 2px dashed #b91c1c; }
+h3.sub { font-size: .9375rem; margin: 1.25rem 0 .25rem; }
+.out-list .risk-tag { color: #b91c1c; font-weight: 600; }

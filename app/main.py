@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import addrmemory, jobs, parity, pedestrian, stamp, templates, zonegroups, zonestore, zones
+from . import addrmemory, jobs, parity, pedestrian, riskzones, stamp, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
 from .extract import COLUMN_LABELS, NeedMapping, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
@@ -143,6 +143,7 @@ class StopPatch(BaseModel):
     coords: str | None = None   # "lat, lon" colado do Google Maps
     discard: bool | None = None
     restore: bool | None = None   # desfaz um descarte
+    risk: Literal["incluir", "excluir"] | None = None   # zona de risco: incluir mesmo assim (só hoje) ou tirar
 
 
 class MappingIn(BaseModel):
@@ -193,6 +194,19 @@ def zones_saved():
 @app.put("/api/zonas")
 def zones_save(body: zonestore.SavedZones):
     zonestore.save(body)
+    return {"saved": len(body.zones)}
+
+
+@app.get("/api/zonas-risco")
+def risk_saved():
+    data = riskzones.load()
+    return {"zones": [{**z.model_dump(mode="json"), "expired": z.expired()} for z in data.zones],
+            "border_m": riskzones.BORDER_M}
+
+
+@app.put("/api/zonas-risco")
+def risk_save(body: riskzones.RiskZones):
+    riskzones.save(body)
     return {"saved": len(body.zones)}
 
 
@@ -325,6 +339,8 @@ def _ingest(job: jobs.Job, mapping: dict | None = None) -> None:
         n_mem = geocode_stops(job.stops, lambda a, b: setattr(job, "progress", (a, b)))
         if n_mem:
             job.report.notes.append(f"{n_mem} endereço{'s' if n_mem > 1 else ''} localizado{'s' if n_mem > 1 else ''} pela memória de endereços corrigidos.")
+        risk = riskzones.apply(job.stops)
+        _risk_notes(job, risk)
         by_cep = [s for s in job.stops if s.note]
         if by_cep:
             shown = "; ".join(f"{s.address} → {s.note.split(': ', 1)[-1].removesuffix(' (confira o nome da rua)')}" for s in by_cep[:5])
@@ -333,6 +349,17 @@ def _ingest(job: jobs.Job, mapping: dict | None = None) -> None:
         job.state, job.message = "revisao", ""
     except Exception as exc:
         job.state, job.error = "erro", str(exc)
+
+
+def _risk_notes(job: jobs.Job, risk: dict[str, int]) -> None:
+    if risk["risco"]:
+        n = risk["risco"]
+        job.report.notes.append(f"{n} entrega{'s' if n > 1 else ''} em zona de risco {'ficaram' if n > 1 else 'ficou'} "
+                                "fora do dia (grupo próprio em \"Fora das rotas\").")
+    if risk["revisar"]:
+        n = risk["revisar"]
+        job.report.notes.append(f"{n} entrega{'s' if n > 1 else ''} perto de uma zona de risco {'foram' if n > 1 else 'foi'} "
+                                "para a revisão: inclua ou mande para a zona de risco.")
 
 
 @app.post("/api/upload")
@@ -379,9 +406,12 @@ def _job(job_id: str) -> jobs.Job:
     return job
 
 
+OUT_STATUSES = ("descartado", "risco", "revisar")
+
+
 def _left_out(job: jobs.Job) -> list:
-    """Entregas fora das rotas (descartadas ou ainda em revisão) que têm página no PDF original."""
-    return [s for s in job.stops if s.status in ("descartado", "revisar") and s.pages and s.src in job.sources]
+    """Entregas fora das rotas (descartadas, em zona de risco ou ainda em revisão) que têm página no PDF original."""
+    return [s for s in job.stops if s.status in OUT_STATUSES and s.pages and s.src in job.sources]
 
 
 def _divider(text: str):
@@ -401,7 +431,7 @@ def _divider(text: str):
 
 
 def _summary(job: jobs.Job) -> dict:
-    out_stops = [s for s in job.stops if s.status in ("descartado", "revisar")]
+    out_stops = [s for s in job.stops if s.status in OUT_STATUSES]
     with_pages = _left_out(job)
     left = Counter(s.status for s in with_pages)
     counts: dict[str, int] = {}
@@ -412,7 +442,8 @@ def _summary(job: jobs.Job) -> dict:
         "id": job.id, "state": job.state, "message": job.message, "error": job.error,
         "progress": list(job.progress), "counts": counts, "total": len(job.stops),
         "mapping": job.mapping_info, "files": job.files,
-        "left_out": {"descartado": left["descartado"], "revisar": left["revisar"], "sem_pdf": len(out_stops) - len(with_pages)},
+        "left_out": {"descartado": left["descartado"], "risco": left["risco"], "revisar": left["revisar"],
+                     "sem_pdf": len(out_stops) - len(with_pages)},
         "report": None if rep is None else {
             "method": rep.method, "rows_read": rep.rows_read, "masked": rep.masked,
             "dropped_columns": sorted(set(rep.dropped_columns)), "skipped_lines": rep.skipped_lines,
@@ -427,6 +458,8 @@ def job_status(job_id: str):
     out = _summary(job)
     out["review"] = [s.public() for s in job.stops if s.status == "revisar"]
     out["discarded"] = [s.public() for s in job.stops if s.status == "descartado"]
+    out["risk"] = [s.public() for s in job.stops if s.status == "risco"]
+    out["risk_included"] = [s.public() for s in job.stops if s.status == "ok" and s.risk_pick == riskzones.PICK_IN]
     return out
 
 
@@ -453,9 +486,15 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
         raise HTTPException(404, "Parada não encontrada.")
     if body.name is not None:
         stop.name = body.name.strip() or stop.name
-    if body.restore:
+    if body.risk:
+        if body.risk == riskzones.PICK_IN and stop.lat is None:
+            raise HTTPException(400, "Esta entrega ainda não foi localizada no mapa: corrija o endereço primeiro.")
+        riskzones.pick(stop, body.risk)
+    elif body.restore:
+        riskzones.forget(stop)
         stop.status, stop.reason = "revisar", "restaurada: corrija o endereço ou use coordenadas"
     elif body.discard:
+        riskzones.forget(stop)
         stop.status, stop.reason = "descartado", "descartado na revisão"
     elif body.coords:
         m = _COORDS.search(body.coords)
@@ -467,12 +506,16 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
         stop.lat, stop.lon, stop.status, stop.precision, stop.reason = lat, lon, "ok", "manual", ""
         stop.side = stop.note = ""
         addrmemory.remember(stop.src_query, lat, lon)
+        riskzones.forget(stop)
+        riskzones.apply([stop])
     elif body.address is not None:
         stop.address, stop.query, stop.status = body.address.strip(), to_query(body.address), "pendente"
         stop.cep = find_cep(stop.address)
         geocode_stops([stop])
         if stop.status == "ok":
             addrmemory.remember(stop.src_query, stop.lat, stop.lon)    # o texto ORIGINAL da lista passa a valer
+        riskzones.forget(stop)
+        riskzones.apply([stop])
     return stop.public()
 
 
@@ -500,6 +543,17 @@ def addr_memory_forget():
 def regeocode(job_id: str):
     job = _job(job_id)
     geocode_stops(job.stops, retry=True)
+    riskzones.apply(job.stops)
+    return _summary(job)
+
+
+@app.post("/api/jobs/{job_id}/risco")
+def risk_reapply(job_id: str):
+    """Confere de novo a lista do dia com as zonas de risco (depois de mudar as zonas). As decisões da revisão ficam."""
+    job = _job(job_id)
+    if job.state in ("lendo", "mapear", "geocodificando", "calculando"):
+        raise HTTPException(409, "Este processamento ainda está em andamento.")
+    riskzones.apply(job.stops)
     return _summary(job)
 
 
@@ -669,6 +723,9 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             raise ValueError("Ponto de partida não localizado para: " + ", ".join(bad)
                              + ". Informe o endereço completo ou as coordenadas.")
 
+        risk_zones = riskzones.in_force()
+        riskzones.apply(job.stops, risk_zones)     # zonas mudadas depois da leitura também valem; decisões ficam
+        avoid = riskzones.avoid_polygons(risk_zones)
         ok, visits, stop_xy = _visits(job)
         if not ok:
             raise ValueError("Não há endereços localizados para roteirizar.")
@@ -683,7 +740,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         method = {"v": "", "w": ""}
 
         def matrix_fn(coords):
-            t, d, method["v"] = build_matrix(coords)
+            t, d, method["v"] = build_matrix(coords, avoid=avoid)
             if req.traffic != 1.0:      # o mapa não conhece o trânsito do dia: o tempo de deslocamento cresce pelo fator
                 t = np.rint(t * req.traffic).astype(t.dtype)
             return t, d
@@ -884,7 +941,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             job.message = "Traçando o trajeto por ruas"
             pts = [route_pts(d) for d in moto_out]
             try:
-                paths = osrm_paths(pts) if method["v"] == "osrm" else mapdata.router().paths(pts)
+                paths = osrm_paths(pts) if method["v"] == "osrm" else mapdata.router().paths(pts, avoid=avoid)
             except Exception:
                 paths = [None] * len(pts)
             for d, p in zip(moto_out, paths):
@@ -939,6 +996,13 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             "drivers": all_out, "pedestrian": pedestrian_out, "zones": zones_out, "zone_warnings": zone_warnings, "sides": sides,
             "has_pages": bool(job.sources), "stamp_failed": failed, "route_max_hours": SETTINGS.route_max_hours,
             "unrouted": [s.public() for s in job.stops if s.status == "revisar"],
+            "risk": {
+                "out": sum(s.status == "risco" for s in job.stops),
+                "included": sum(s.status == "ok" and s.risk_pick == riskzones.PICK_IN for s in job.stops),
+                "zones": len(risk_zones), "areas": len(avoid),
+                # desvio das áreas no cálculo: só pelas ruas do mapa offline (OSRM e estimativa não sabem desviar)
+                "avoided": bool(avoid) and method["v"] == "ruas",
+            },
         }
 
         def move(stop_id: int, to: int, preview: bool) -> dict:
@@ -983,7 +1047,8 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                         nd["route_name"] = d["route_name"]
                     if method["v"] in ("osrm", "ruas") and nd["stops"]:
                         try:
-                            nd["path"] = (osrm_paths([route_pts(nd)]) if method["v"] == "osrm" else mapdata.router().paths([route_pts(nd)]))[0]
+                            nd["path"] = (osrm_paths([route_pts(nd)]) if method["v"] == "osrm"
+                                          else mapdata.router().paths([route_pts(nd)], avoid=avoid))[0]
                         except Exception:
                             nd["path"] = None
                     return nd, order
@@ -1085,7 +1150,7 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
               fora: bool = False):
     """Páginas das intimações de um entregador (ou de todos, um após o outro), na ordem da rota; com
     `stop`, só as de uma entrega (para conferir o original na revisão); com `fora`, as das entregas que não entram
-    nas rotas (descartadas e sem resolver). Com `numerar`, cada intimação de uma rota
+    nas rotas (descartadas, em zona de risco e sem resolver). Com `numerar`, cada intimação de uma rota
     leva o número dela na janela do envelope. Abre no navegador, que já oferece imprimir e salvar."""
     from pypdf import PdfReader, PdfWriter
 
@@ -1103,7 +1168,7 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
         if not left:
             raise HTTPException(404, "Nenhuma intimação ficou de fora das rotas.")
         groups = [(label, [s.id for s in left if s.status == st])
-                  for st, label in (("descartado", "DESCARTADAS"), ("revisar", "SEM RESOLVER"))]
+                  for st, label in (("descartado", "DESCARTADAS"), ("risco", "ZONA DE RISCO"), ("revisar", "SEM RESOLVER"))]
         groups = [(label, g) for label, g in groups if g]
         if len(groups) > 1:
             dividers = {g[0]: f"{label} ({len(g)})" for label, g in groups}

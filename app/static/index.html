@@ -200,6 +200,40 @@
       </div>
     </details>
 
+    <details class="adv" id="risk-box">
+      <summary><span>Zonas de risco (fora dos roteiros)</span><span id="risk-summary" class="muted"></span><svg class="i chev"><use href="#i-chevron"/></svg></summary>
+      <div class="zones-body">
+        <p class="hint">Opcional. Marque áreas ou ruas onde não se entrega. As entregas dentro delas saem do dia e ficam no grupo "Zona de risco", em Fora das rotas, de onde dá para incluir uma de volta só para hoje. A zona de risco vale antes de qualquer outra zona, inclusive a do Centro. As zonas ficam salvas no pendrive, em data/zonas-risco.json.</p>
+        <h3 class="sub">Desenhar no mapa</h3>
+        <p class="hint">Entregas a até 75 m da linha da área vão para Endereços para revisar, para você decidir. Com o mapa offline, o cálculo de km também desvia das áreas desenhadas; o link do Google Maps pode passar por elas.</p>
+        <div id="rmap" role="region" aria-label="Mapa para desenhar zonas de risco"></div>
+        <div class="actions tight">
+          <button id="r-new" class="ghost" type="button">Desenhar zona de risco</button>
+          <button id="r-finish" class="primary" type="button" hidden>Concluir zona</button>
+          <button id="r-undo" class="ghost" type="button" hidden>Desfazer ponto</button>
+          <button id="r-center" class="ghost" type="button" hidden>Adicionar ponto no centro do mapa</button>
+          <button id="r-cancel" class="ghost" type="button" hidden>Cancelar</button>
+        </div>
+        <p id="r-help" class="hint" role="status"></p>
+        <h3 class="sub">Marcar uma rua</h3>
+        <p class="hint">Sem números, vale a rua inteira. Com uma faixa de números, uma entrega sem número nessa rua vai para revisar.</p>
+        <div class="zgrid">
+          <div class="field"><label for="r-street">Rua</label><input id="r-street" type="text" maxlength="120" autocomplete="off"></div>
+          <div class="field"><label for="r-bairro">Bairro (opcional)</label><input id="r-bairro" type="text" maxlength="60" autocomplete="off"></div>
+          <div class="field"><label for="r-from">Do número (opcional)</label><input id="r-from" type="number" min="0" max="99999" inputmode="numeric"></div>
+          <div class="field"><label for="r-to">Até o número (opcional)</label><input id="r-to" type="number" min="0" max="99999" inputmode="numeric"></div>
+          <div class="field"><label for="r-side">Lado</label><select id="r-side"><option value="todos">Os dois lados</option><option value="par">Só números pares</option><option value="impar">Só números ímpares</option></select></div>
+          <div class="field"><label for="r-until">Vale até (opcional)</label><input id="r-until" type="date"></div>
+        </div>
+        <p id="r-street-err" class="status err" role="alert" hidden></p>
+        <div class="actions tight"><button id="r-add-street" class="ghost" type="button">Marcar rua como zona de risco</button></div>
+        <p id="r-save" class="hint" role="status"></p>
+        <h3 class="sub">Zonas marcadas</h3>
+        <p id="r-empty" class="hint">Nenhuma zona de risco marcada.</p>
+        <div id="rlist"></div>
+      </div>
+    </details>
+
     <details class="adv" id="adv">
       <summary><span>Ajustes da divisão</span><span id="adv-summary" class="muted"></span><svg class="i chev"><use href="#i-chevron"/></svg></summary>
       <div class="adv-body">
@@ -364,5 +398,6 @@
 <script src="/static/vendor/protomaps/protomaps-leaflet.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/zones.js"></script>
+<script src="/static/risk.js"></script>
 </body>
 </html>

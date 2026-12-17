@@ -154,7 +154,7 @@ def step2_to_4(exe: Path):
         check(len(cfg.get("pedestrian_polygon", [])) > 50, "/api/config traz o contorno da zona a pé (pedestrian_zone.json)")
         status, page = app.request("GET", "/")
         check(status == 200 and b"Distribuidor de rotas" in page, "a página inicial abre")
-        for path in ("/static/app.js", "/static/zones.js", "/static/style.css", "/static/vendor/leaflet/leaflet.js"):
+        for path in ("/static/app.js", "/static/zones.js", "/static/risk.js", "/static/style.css", "/static/vendor/leaflet/leaflet.js"):
             status, data = app.request("GET", path)
             check(status == 200 and len(data) > 500, f"{path} é servido")
         check(app.json("GET", "/api/mapa") is not None, "/api/mapa responde")
@@ -180,6 +180,9 @@ def step2_to_4(exe: Path):
                                                   "poly": [[-30.05, -51.2], [-30.05, -51.1], [-30.0, -51.15]]}]})
         check((exe_dir / "data" / "zonas.json").is_file(), "data/zonas.json foi criado ao lado do executável")
         check(len(app.json("GET", "/api/zonas")["zones"]) == 1, "as zonas voltam ao ler")
+        check(app.json("GET", "/api/zonas-risco")["zones"] == [], "nenhuma zona de risco vem pronta")
+        app.json("PUT", "/api/zonas-risco", {"zones": [{"name": "Teste", "kind": "rua", "street": "Rua de Teste"}]})
+        check((exe_dir / "data" / "zonas-risco.json").is_file(), "data/zonas-risco.json foi criado ao lado do executável")
     except Exception:
         print("\n--- saída do app ---\n" + app.output())
         raise
