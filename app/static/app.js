@@ -457,7 +457,7 @@ function renderIngest(j) {
 function renderLeftOut() {
   const c = state.leftOut || {}, gone = state.discarded || [], risky = state.risk || [], back = state.riskIncluded || [];
   const d = c.descartado || 0, z = c.risco || 0, r = c.revisar || 0, n = d + z + r, href = `/api/jobs/${state.job}/paginas.pdf?fora=1`;
-  show("left-out", n > 0 || gone.length > 0 || back.length > 0);
+  show("left-out", n > 0 || gone.length > 0 || risky.length > 0 || back.length > 0);
   const parts = [...(d ? [`${d} descartada${d > 1 ? "s" : ""}`] : []), ...(z ? [`${z} em zona de risco`] : []), ...(r ? [`${r} sem resolver na revisão`] : [])];
   const txt = n ? `${n} intimaç${n > 1 ? "ões não entram" : "ão não entra"} nas rotas: ${parts.join(" e ")}.` : "";
   const extra = n && c.sem_pdf ? ` ${c.sem_pdf} sem página em PDF ${c.sem_pdf > 1 ? "não saem" : "não sai"} na impressão.` : "";
@@ -481,8 +481,10 @@ function renderLeftOut() {
     ...back.map((s) => riskItem(s, "excluir", `Tirar ${s.name} das rotas de novo`, "Voltar para zona de risco", `${s.name} voltou para a zona de risco`)));
   const slot = $("summary-out");
   if (slot) {
-    slot.hidden = !n;
-    slot.replaceChildren(...(n ? [icon("alert"), ` ${txt} `, el("a", { href, target: "_blank", rel: "noopener" }, "Imprimir (PDF, nova aba)")] : []));
+    const any = n > 0 || gone.length > 0 || risky.length > 0;   // lista de planilha: sem página, mas o aviso vale
+    slot.hidden = !any;
+    slot.replaceChildren(...(any ? [icon("alert"), ` ${n ? txt : `${noPdf.join(" e ")}.`} `,
+      ...(n ? [el("a", { href, target: "_blank", rel: "noopener" }, "Imprimir (PDF, nova aba)")] : [])] : []));
   }
 }
 
