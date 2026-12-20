@@ -67,3 +67,12 @@ def test_localizar_nao_achado_e_fora_da_regiao(monkeypatch):
     monkeypatch.setattr(main, "make_geocoder", lambda: _Geo(SimpleNamespace(lat=0.0, lon=0.0, precision="exato")))
     assert client.post("/api/entregadores/localizar", json={"address": "Rua Longe, 9"}).json() == nada
     assert client.post("/api/entregadores/localizar", json={"address": "ab"}).status_code == 422
+
+
+def test_localizar_falha_do_geocodificador_vira_503_com_motivo(monkeypatch):
+    def quebra():
+        raise RuntimeError("Modo isolado: geocodificação pela internet desligada.")
+    monkeypatch.setattr(main, "make_geocoder", quebra)
+    r = client.post("/api/entregadores/localizar", json={"address": "Rua A, 1"})
+    assert r.status_code == 503
+    assert "Modo isolado" in r.json()["detail"]

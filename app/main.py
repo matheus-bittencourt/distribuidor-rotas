@@ -227,7 +227,10 @@ class LocateIn(BaseModel):
 
 @app.post("/api/entregadores/localizar")
 def drivers_locate(body: LocateIn):
-    geo = make_geocoder().geocode(_start_query(body.address), wide=True)
+    try:
+        geo = make_geocoder().geocode(_start_query(body.address), wide=True)
+    except Exception as exc:  # modo isolado, sem rede, chave ausente: mostrar o motivo real
+        raise HTTPException(503, str(exc) or "Não foi possível consultar o localizador de endereços.")
     if geo and in_metro(geo.lat, geo.lon):
         return {"found": True, "lat": geo.lat, "lon": geo.lon, "precision": geo.precision}
     return {"found": False, "lat": None, "lon": None, "precision": None}
