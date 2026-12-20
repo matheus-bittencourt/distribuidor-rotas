@@ -42,10 +42,10 @@ class KmDay(BaseModel):
     @classmethod
     def _date(cls, v: str) -> str:
         try:
-            datetime.date.fromisoformat(v)
+            ok = datetime.date.fromisoformat(v).isoformat() == v      # recusa "2026-W01-1" e a forma compacta
         except ValueError:
-            raise ValueError("Data inválida; use AAAA-MM-DD.") from None
-        if len(v) != 10:
+            ok = False
+        if not ok or len(v) != 10:
             raise ValueError("Data inválida; use AAAA-MM-DD.")
         return v
 
@@ -57,7 +57,10 @@ class KmLog(BaseModel):
 def load() -> KmLog:
     try:
         return KmLog.model_validate_json(PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
+        return KmLog()
+    except ValueError:      # JSON ou esquema inválido, ou UTF-8 quebrado: guarda o arquivo ao lado em vez de apagá-lo na próxima gravação
+        driverstore.set_aside(PATH)
         return KmLog()
 
 
@@ -115,10 +118,12 @@ def summarize(log: KmLog, start: str | None = None, end: str | None = None) -> d
         for r in day.rows:
             g = groups.setdefault(driverstore.key(r.name), {
                 "name": r.name, "dates": set(), "km": 0.0, "deliveries": 0,
-                "casa": {"dates": set(), "km": 0.0}, "ponto": {"dates": set(), "km": 0.0}})
+                "casa": {"dates": set(), "km": 0.0}, "ponto": {"dates": set(), "km": 0.0}, "estimated": set()})
             g["dates"].add(day.date)
             g["km"] += r.km
             g["deliveries"] += r.deliveries
+            if r.calc == "estimativa":
+                g["estimated"].add(day.date)
             if r.start in ("casa", "ponto"):
                 g[r.start]["dates"].add(day.date)
                 g[r.start]["km"] += r.km
@@ -133,6 +138,7 @@ def summarize(log: KmLog, start: str | None = None, end: str | None = None) -> d
             "km": round(g["km"], 1),
             "km_per_day": round(g["km"] / n, 1),
             "deliveries": g["deliveries"],
+            "estimated_days": len(g["estimated"]),
             "km_per_delivery": round(g["km"] / g["deliveries"], 2) if g["deliveries"] else None,
             "home": {"days": len(g["casa"]["dates"]), "km_per_day": _per_day(g["casa"]["km"], len(g["casa"]["dates"]))},
             "point": {"days": len(g["ponto"]["dates"]), "km_per_day": _per_day(g["ponto"]["km"], len(g["ponto"]["dates"]))},

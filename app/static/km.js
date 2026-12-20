@@ -43,7 +43,9 @@ function kmRender(r) {
     foot.replaceChildren();
   } else {
     body.replaceChildren(...r.drivers.map((d) => el("tr", {},
-      el("th", { scope: "row" }, d.name),
+      el("th", { scope: "row" }, d.name, ...(d.estimated_days > 0 ? [" ", el("span", {
+        class: "chip warn", title: `${d.estimated_days} dia${d.estimated_days > 1 ? "s" : ""} com km estimado em linha reta`,
+      }, "estimado")] : [])),
       el("td", { class: "num" }, String(d.days)), num(d.km, 1), num(d.days ? d.km_per_day : null, 1),
       el("td", { class: "num" }, String(d.deliveries)), num(d.km_per_delivery, 2),
       num(d.home.days ? d.home.km_per_day : null, 1), num(d.point.days ? d.point.km_per_day : null, 1))));
@@ -62,11 +64,12 @@ function kmRender(r) {
   if (!est.hidden) est.textContent = `${r.estimated_days} dia${r.estimated_days > 1 ? "s" : ""} com km estimado em linha reta, sem o mapa de ruas: não compare com os demais.`;
 
   // datas registradas: só reconstrói a lista quando ela muda (mantém a escolha e o foco)
-  const dates = r.dates.map((d) => d.date).sort().reverse(), sig = dates.join(",");
+  const estimated = new Set(r.dates.filter((d) => d.estimated).map((d) => d.date));
+  const dates = r.dates.map((d) => d.date).sort().reverse(), sig = dates.map((d) => d + (estimated.has(d) ? "*" : "")).join(",");
   const sel = $("km-day");
   if (sig !== K.dates) {
     const keep = sel.value;
-    sel.replaceChildren(...(dates.length ? dates.map((d) => el("option", { value: d }, kmBr(d))) : [el("option", { value: "" }, "Nenhum dia registrado")]));
+    sel.replaceChildren(...(dates.length ? dates.map((d) => el("option", { value: d }, kmBr(d) + (estimated.has(d) ? " (estimado)" : ""))) : [el("option", { value: "" }, "Nenhum dia registrado")]));
     if (dates.includes(keep)) sel.value = keep;
     K.dates = sig;
   }

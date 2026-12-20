@@ -47,7 +47,7 @@ def test_registrar_sem_calculo_pronto_da_409_e_data_invalida_da_422():
 
 def test_km_rows_pula_rota_sem_entregador_e_ociosa_e_marca_a_pe():
     base = {"unassigned": False, "own_start": False, "mode": "moto", "km": 12.34, "deliveries": 5, "count": 4}
-    result = {"matrix": "ruas", "drivers": [
+    result = {"matrix": "ruas", "pedestrian": {"matrix": "ruas"}, "drivers": [
         {**base, "label": "Ana", "own_start": True},
         {**base, "label": "Rota Norte", "unassigned": True},
         {**base, "label": "Ociosa", "count": 0, "km": 0, "deliveries": 0},
@@ -57,11 +57,47 @@ def test_km_rows_pula_rota_sem_entregador_e_ociosa_e_marca_a_pe():
     assert skipped == 1 and [(r.name, r.start, r.calc) for r in rows] == [("Ana", "casa", "ruas"), ("A pé (Centro)", "a pe", "ruas")]
 
 
+def _base():
+    return {"unassigned": False, "own_start": False, "mode": "moto", "km": 3.0, "deliveries": 2, "count": 2}
+
+
+def test_km_rows_a_pe_usa_a_matriz_de_pedestre():
+    result = {"matrix": "ruas", "pedestrian": {"matrix": "estimativa"}, "drivers": [
+        {**_base(), "label": "Ana"}, {**_base(), "label": "A pé (Centro)", "mode": "pe"}]}
+    rows, _ = main._km_rows(result)
+    assert [(r.name, r.calc) for r in rows] == [("Ana", "ruas"), ("A pé (Centro)", "estimativa")]
+
+
+def test_km_rows_sem_a_chave_da_matriz_vira_estimativa():
+    result = {"drivers": [{**_base(), "label": "Ana"}, {**_base(), "label": "Zé", "mode": "pe"}], "pedestrian": None}
+    assert [r.calc for r in main._km_rows(result)[0]] == ["estimativa", "estimativa"]
+    result = {"matrix": "ruas", "pedestrian": {}, "drivers": [{**_base(), "label": "Zé", "mode": "pe"}]}
+    assert main._km_rows(result)[0][0].calc == "estimativa"
+    result = {"matrix": "osrm", "pedestrian": {"matrix": "osrm"}, "drivers": [{**_base(), "label": "Zé", "mode": "pe"}]}
+    assert main._km_rows(result)[0][0].calc == "ruas"
+
+
+def test_km_rows_corta_nome_com_mais_de_60_caracteres():
+    result = {"matrix": "ruas", "drivers": [{**_base(), "label": "X" * 80}]}
+    assert main._km_rows(result)[0][0].name == "X" * 60
+
+
+def test_registrar_com_historico_cheio_diz_o_limite_de_dias():
+    import datetime
+    d0 = datetime.date(2000, 1, 1)
+    kmlog.save(kmlog.KmLog(days=[kmlog.KmDay(date=(d0 + datetime.timedelta(days=i)).isoformat(), saved_at="x")
+                                 for i in range(kmlog.MAX_DAYS)]))
+    jid = _calculado([{"label": "Ana"}])
+    r = client.post(f"/api/jobs/{jid}/km", json={"date": "2026-12-01"})
+    assert r.status_code == 422 and "limite de 2000 dias" in r.json()["detail"]
+
+
 def test_consultar_baixar_e_remover():
     jid = _calculado([{"label": "Ana"}, {"label": "Bruno"}])
     client.post(f"/api/jobs/{jid}/km", json={"date": "2026-12-01"})
     g = client.get("/api/km", params={"de": "2026-12-01", "ate": "2026-12-31"}).json()
     assert g["days"] == 1 and g["dates"][0]["date"] == "2026-12-01" and g["dates"][0]["rows"] == 2
+    assert g["dates"][0]["estimated"] is True       # MATRIX=haversine nos testes: tudo em linha reta
     csv_ = client.get("/api/km.csv")
     assert csv_.content.startswith("\ufeffdata;entregador".encode("utf-8")) and "km.csv" in csv_.headers["content-disposition"]
     assert client.delete("/api/km/2026-12-01").json() == {"removed": True}

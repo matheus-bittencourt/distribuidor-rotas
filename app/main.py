@@ -1163,7 +1163,11 @@ class KmDayIn(BaseModel):
 def _km_rows(result: dict) -> tuple[list[kmlog.KmRow], int]:
     """Linhas do registro do dia e quantas rotas ficaram de fora por não terem entregador."""
     saved = driverstore.load()
-    calc = "estimativa" if str(result.get("matrix", "")).startswith("estimativa") else "ruas"
+    ped = result.get("pedestrian")
+    foot_matrix = ped.get("matrix") if isinstance(ped, dict) else None
+
+    def calc_of(matrix) -> str:
+        return "ruas" if matrix in ("ruas", "osrm") else "estimativa"     # só vale como ruas o que se sabe que foi pelas ruas
     rows: list[kmlog.KmRow] = []
     skipped = 0
     for d in result["drivers"]:
@@ -1174,7 +1178,9 @@ def _km_rows(result: dict) -> tuple[list[kmlog.KmRow], int]:
             continue
         found = driverstore.find(saved, d["label"])
         start = "a pe" if d["mode"] == "pe" else "casa" if d.get("own_start") else "ponto"
-        rows.append(kmlog.KmRow(name=found.name if found else d["label"], km=d["km"], deliveries=d["deliveries"],
+        name = (found.name if found else d["label"])[:60]
+        calc = calc_of(foot_matrix if d["mode"] == "pe" else result.get("matrix"))
+        rows.append(kmlog.KmRow(name=name, km=d["km"], deliveries=d["deliveries"],
                                 stops=d["count"], start=start, calc=calc))
     return rows, skipped
 
@@ -1199,9 +1205,13 @@ def km_register(job_id: str, body: KmDayIn):
     date = _km_date(body.date) or datetime.date.today().isoformat()
     saved_at = datetime.datetime.now().isoformat(timespec="seconds")
     try:
-        replaced = kmlog.record(kmlog.KmDay(date=date, saved_at=saved_at, rows=rows))
+        day = kmlog.KmDay(date=date, saved_at=saved_at, rows=rows)
     except ValueError as exc:
         raise HTTPException(422, "Não foi possível registrar o dia: há mais rotas do que o limite do histórico.") from exc
+    try:
+        replaced = kmlog.record(day)
+    except ValueError as exc:
+        raise HTTPException(422, f"O histórico chegou ao limite de {kmlog.MAX_DAYS} dias: remova dias antigos ou esqueça o histórico.") from exc
     return {"date": date, "saved_at": saved_at, "rows": len(rows), "skipped": skipped, "replaced": replaced}
 
 
@@ -1210,7 +1220,8 @@ def km_report(de: str | None = None, ate: str | None = None):
     start, end = _km_date(de), _km_date(ate)
     log = kmlog.load()
     out = kmlog.summarize(log, start, end)
-    out["dates"] = [{"date": d.date, "saved_at": d.saved_at, "rows": len(d.rows), "km": round(sum(r.km for r in d.rows), 1)}
+    out["dates"] = [{"date": d.date, "saved_at": d.saved_at, "rows": len(d.rows), "km": round(sum(r.km for r in d.rows), 1),
+                     "estimated": any(r.calc == "estimativa" for r in d.rows)}
                     for d in log.days if (not start or d.date >= start) and (not end or d.date <= end)]
     return out
 

@@ -64,8 +64,9 @@ async function crewSave() {
 
 async function crewRemove(names) {
   try { await crewPut(C.list.filter((d) => !names.includes(d.name))); }
-  catch (e) { crewMsg(`Não consegui salvar a alteração (${e.message}).`, true); return; }
+  catch (e) { crewMsg(`Não consegui salvar a alteração (${e.message}).`, true); return false; }
   crewMsg(""); updatePlan();
+  return true;
 }
 
 function crewSetOn(key, on) {
@@ -103,8 +104,7 @@ function crewRender() {
 function crewInit() {
   $("crew-save").addEventListener("click", crewSave);
   twoStep($("crew-forget"), "Confirmar: esquecer todos", async () => {
-    await crewRemove(C.list.map((d) => d.name));
-    announce("Entregadores cadastrados apagados");
+    if (await crewRemove(C.list.map((d) => d.name))) announce("Entregadores cadastrados apagados");
   });
   $("home-all").addEventListener("click", () => {
     parseDrivers().forEach((d) => { if (crewHasHome(crewFind(d.label))) crewSetOn(crewKey(d.label), true); });

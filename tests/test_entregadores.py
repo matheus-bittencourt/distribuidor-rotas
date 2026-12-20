@@ -76,3 +76,25 @@ def test_localizar_falha_do_geocodificador_vira_503_com_motivo(monkeypatch):
     r = client.post("/api/entregadores/localizar", json={"address": "Rua A, 1"})
     assert r.status_code == 503
     assert "Modo isolado" in r.json()["detail"]
+
+
+def _backups():
+    return sorted(ds.PATH.parent.glob("entregadores.json.corrompido-*"))
+
+
+def test_arquivo_corrompido_e_posto_de_lado_sem_perder_o_conteudo():
+    ds.PATH.write_bytes(b"{ isto nao e json")
+    assert ds.load().drivers == [] and not ds.PATH.exists()
+    (bak,) = _backups()
+    assert bak.read_bytes() == b"{ isto nao e json"
+    assert ds.load().drivers == [] and len(_backups()) == 1       # sem segunda cópia
+
+
+def test_arquivo_ausente_nao_gera_copia():
+    assert ds.load().drivers == [] and _backups() == []
+
+
+def test_falha_ao_mover_o_arquivo_nao_derruba_a_abertura(monkeypatch):
+    ds.PATH.write_text("{", encoding="utf-8")
+    monkeypatch.setattr("os.replace", lambda *a, **k: (_ for _ in ()).throw(OSError("bloqueado")))
+    assert ds.load().drivers == []

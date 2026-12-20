@@ -32,6 +32,8 @@ def test_registrar_o_mesmo_dia_substitui_e_mantem_a_ordem():
 def test_data_invalida_e_recusada():
     with pytest.raises(ValueError):
         kmlog.KmDay(date="2026-13-45", saved_at="x", rows=[])
+    with pytest.raises(ValueError):
+        kmlog.KmDay(date="2026-W01-1", saved_at="x", rows=[])      # forma ISO de semana: a data tem de vir como AAAA-MM-DD
 
 
 def test_resumo_por_entregador_separa_casa_e_ponto_e_marca_estimados():
@@ -43,6 +45,7 @@ def test_resumo_por_entregador_separa_casa_e_ponto_e_marca_estimados():
     ze = next(d for d in s["drivers"] if d["name"] == "Zé")      # "ze" e "Zé" são a mesma pessoa
     assert ze["days"] == 2 and ze["km"] == 45.0
     assert s["total"] == {"km": 165.0, "deliveries": 82, "driver_days": 5}
+    assert ana["estimated_days"] == 0 and ze["estimated_days"] == 1
 
 
 def test_periodo_filtra_por_data_inclusive():
@@ -64,3 +67,27 @@ def test_csv_usa_ponto_e_virgula_e_cita_o_que_precisa():
     out = kmlog.to_csv(log)
     assert out.splitlines()[0] == "data;entregador;km;entregas;paradas;saida;calculo"
     assert '"Ana; ""A"""' in out and out.splitlines()[1].startswith("2026-12-01;")
+
+
+def _backups():
+    return sorted(kmlog.PATH.parent.glob("km.json.corrompido-*"))
+
+
+def test_arquivo_corrompido_e_posto_de_lado_sem_perder_o_conteudo():
+    kmlog.PATH.write_bytes(b"[1, 2")
+    assert kmlog.load().days == [] and not kmlog.PATH.exists()
+    (bak,) = _backups()
+    assert bak.read_bytes() == b"[1, 2"
+    assert kmlog.load().days == [] and len(_backups()) == 1       # sem segunda cópia
+    kmlog.PATH.write_bytes(b"\xff\xfe\x00 nao e utf-8")           # UTF-8 inválido também
+    assert kmlog.load().days == [] and len(_backups()) == 2
+
+
+def test_arquivo_ausente_nao_gera_copia():
+    assert kmlog.load().days == [] and _backups() == []
+
+
+def test_falha_ao_mover_o_arquivo_nao_derruba_a_abertura(monkeypatch):
+    kmlog.PATH.write_text("{", encoding="utf-8")
+    monkeypatch.setattr("os.replace", lambda *a, **k: (_ for _ in ()).throw(OSError("bloqueado")))
+    assert kmlog.load().days == []

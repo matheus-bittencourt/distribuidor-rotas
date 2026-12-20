@@ -4,6 +4,7 @@ Guarda só o nome e o endereço de casa (com a posição, quando foi localizado)
 """
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import threading
@@ -59,10 +60,28 @@ class SavedDrivers(BaseModel):
         return self
 
 
+def set_aside(path: Path) -> None:
+    """Arquivo ilegível: guarda ao lado como <nome>.corrompido-AAAAMMDD-HHMMSS, para o conteúdo antigo poder ser recuperado
+    à mão e a próxima gravação não apagá-lo. Se não der para mover, segue sem erro (o app abre do mesmo jeito)."""
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"{path.name}.corrompido-{stamp}")
+    n = 1
+    while target.exists():      # duas falhas no mesmo segundo não pisam na cópia anterior
+        n += 1
+        target = path.with_name(f"{path.name}.corrompido-{stamp}-{n}")
+    try:
+        os.replace(path, target)
+    except OSError:
+        pass
+
+
 def load() -> SavedDrivers:
     try:
         return SavedDrivers.model_validate_json(PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
+    except FileNotFoundError:
+        return SavedDrivers()
+    except ValueError:      # JSON ou esquema inválido, ou UTF-8 quebrado (UnicodeDecodeError também é ValueError)
+        set_aside(PATH)
         return SavedDrivers()
 
 
