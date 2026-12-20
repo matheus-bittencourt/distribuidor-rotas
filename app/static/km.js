@@ -111,7 +111,7 @@ async function kmRegister() {
 }
 
 // Chamada por renderResult: o botão vale para o resultado atual. O aviso de "Registrado" é de um resultado
-// antigo quando as rotas mudaram (recálculo, parada movida), então sai. Pode rodar antes de kmInit (job restaurado).
+// antigo quando as rotas mudaram (recálculo, parada movida), então sai. app.js só a chama se km.js já carregou (num job restaurado o resultado pode chegar antes do script); antes de kmInit ela é segura, pois só usa o DOM e K.
 function kmOnResult() {
   $("km-register").disabled = false;
   if (K.registered && state.result !== K.registered) {
