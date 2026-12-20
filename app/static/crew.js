@@ -88,7 +88,7 @@ function crewRender() {
     const k = crewKey(d.label), saved = crewFind(d.label), can = crewHasHome(saved);
     // endereço digitado na linha: a saída não vem do cadastro (nem da escolha de hoje)
     const typed = (d.start.address || d.start.lat != null) && !(C.on[k] && can && d.start.lat === saved.home_lat && d.start.address === saved.home);
-    const box = el("input", { type: "checkbox", "data-key": k });
+    const box = el("input", { type: "checkbox", "data-key": k, "aria-label": `Sai de casa: ${d.label}` });
     box.checked = typed || (!!C.on[k] && can);
     box.disabled = typed || !can;
     if (typed) box.title = "Endereço digitado na lista";
