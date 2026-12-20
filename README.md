@@ -221,6 +221,18 @@ Opcional. Em **Zonas por entregador** (etapa dos entregadores) dá para desenhar
 - **Faixa de borda (Avançado):** por zona, em metros (padrão 0). Como o endereço é a rua, uma entrega pode cair do outro lado da linha; o resumo mostra quantas paradas ficam a até 80 m do contorno para conferir.
 - **Tempo de cálculo:** cada zona roda o solver à parte (pequena: poucos segundos). Medido com 1400 entregas, 14 entregadores, uma zona de moto com 2 e uma a pé com 1: ~40 s, contra ~35 s sem zonas.
 
+## Entregadores cadastrados e relatório de km
+
+Opcional. Dois arquivos em `data/`, ao lado do executável, e nada mais: sem eles o app abre normal, com as listas vazias (arquivo ausente, corrompido ou editado à mão com erro é tratado como vazio).
+
+- **`data/entregadores.json`:** o cadastro de **entregadores**, feito na etapa dos entregadores. Guarda só o nome e o endereço de casa (com a posição no mapa, quando o endereço foi localizado). Sem telefone. Nomes que só diferem por acento, caixa ou espaços ("Zé" e "ze") são a mesma pessoa, e o cadastro recusa o repetido. Endereço que não foi localizado, ou que fica fora da região, fica cadastrado sem posição, e a chave **Sai de casa** fica desativada para essa pessoa.
+- **Sai de casa / sai do ponto:** para cada entregador cadastrado dá para escolher, no dia, se a rota parte da casa dele ou do ponto padrão. O cálculo é o mesmo de sempre; só muda a partida.
+- **`data/km.json`:** o histórico do relatório de km. Cada dia registrado guarda, por entregador, a data, o nome, o km, as entregas, as paradas, de onde saiu (casa, ponto ou a pé) e como o km foi calculado (pelas ruas ou estimativa em linha reta). Nenhum nome de cliente, CPF, endereço de entrega ou código de processo vai para esse arquivo.
+- **Registro:** nada é gravado a cada cálculo. Depois de calcular, "Registrar o dia no relatório de km" grava o dia (registrar de novo no mesmo dia substitui o registro). Rotas sem entregador e rotas sem entregas não viram linha; o aviso diz quantas rotas ficaram de fora por não terem entregador.
+- **Relatório de km:** por entregador e por período, mostra dias, km, km por dia, entregas, km por entrega e a média de km por dia saindo de casa e saindo do ponto. Dias com km estimado vêm marcados. Entregadores com o mesmo nome (mesmo com acento, caixa ou espaços diferentes) são somados juntos. "Exportar CSV" baixa `km.csv`: separador `;`, ponto como marca decimal (ex.: 4.9) e codificação UTF-8 com BOM. O Excel em português costuma abrir o arquivo direto; se os km aparecerem como texto ou data, use Dados > De Texto/CSV, escolha UTF-8 e ponto como separador decimal.
+- **Dados pessoais:** o nome e o endereço de casa dos entregadores são dados pessoais. Os dois arquivos ficam só no pen drive (a pasta `data/` não vai para o repositório); para levar o cadastro ou o histórico a outro computador, copie o arquivo.
+- **Esquecer:** **"Apagar dados da sessão" não apaga o cadastro nem o histórico**; cada um tem o seu botão. **Esquecer todos** (na caixa dos entregadores cadastrados) esvazia `data/entregadores.json`. No Relatório de km, **Remover este dia** apaga só o registro da data escolhida e **Esquecer o histórico** esvazia `data/km.json`. Em nenhum dos casos há como desfazer, a não ser por uma cópia do arquivo.
+
 ## Número no envelope
 
 Cada rota numera as suas entregas na ordem de visita (**N/total**), na tela, na rota impressa e no CSV (coluna `numero`). A contagem é por nome no envelope: com vários entregadores na mesma zona, o primeiro leva, por exemplo, 1 a 12 de 24 e o segundo 13 a 24, e cada cartão mostra a sua faixa. Quando a lista veio de PDF de intimações, os PDFs gerados pelo app levam `ROTA ZONA  3/24` (ou `ROTA CENTRO`, ou `ROTA` com o nome do entregador nas rotas sem zona) na 2ª página, na linha do rótulo DESTINATÁRIO, que aparece na janela do envelope. A posição é medida em cada intimação: nada do texto original é coberto, o nome é abreviado se precisar, e intimação sem espaço livre sai sem número, com aviso na tela dizendo a página. **Numerar os envelopes nos PDFs** (menu "Todas as rotas") desliga. O arquivo enviado não é alterado; mover uma parada renumera (a tela avisa quais intimações reimprimir).
@@ -274,6 +286,9 @@ A fonte é a **Bahnschrift** (já vem no Windows); em outros sistemas cai para u
   sobre o agrupamento por bairro); igualar também os km soma ~+12%.
 - **Km também são estimados** sem OSRM (linha reta × 1,35). Igualar km tem custo: nos 1400 endereços de
   teste a soma de km subiu ~14% e a quantidade de paradas passou a variar de 10 a 156 por entregador.
+- **O km do relatório é o planejado** pelo app, não o rodado: não há km real, e dias calculados sem o mapa
+  de ruas (OSRM) usam estimativa em linha reta. Cada registro guarda como foi calculado e o relatório marca
+  os dias estimados, para não misturar os dois sem ver.
 - **Tempos por estimativa** sem OSRM (linha reta × 1,35 ÷ 28 km/h): bom para dividir regiões,
   impreciso para ETA. Com OSRM os tempos vêm das ruas, mas **sem trânsito** (horário de pico demora mais).
 - **Ollama não testado com modelo real** (não está instalado aqui). O caminho foi testado com uma
