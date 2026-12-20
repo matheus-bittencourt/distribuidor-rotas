@@ -96,7 +96,7 @@ function savePrefs() {
     localStorage.setItem(PREF_KEY, JSON.stringify({
       drivers: $("drivers").value, n: $("n-drivers").value, by: $("balance-by").value,
       balance: $("balance").value, zone: $("zone").value, depot: $("depot").value, v: 4, kmtol: $("km-tol").value, ped: $("ped-on").checked, traffic: $("traffic").value,
-      tol: toleranceMin() === defaultToleranceMin() ? null : $("tolerance").value,
+      tol: toleranceMin() === defaultToleranceMin() ? null : $("tolerance").value, home: C.on,
     }));
     show("saved-note");
   } catch { /* navegação privada: segue sem lembrar */ }
@@ -110,7 +110,7 @@ function markSeasoned() {
   try { localStorage.setItem(SEASON_KEY, "1"); } catch {}
   document.body.classList.add("seasoned");
 }
-function forgetPrefs() { try { localStorage.removeItem(PREF_KEY); } catch {} $("drivers").value = ""; show("saved-note", false); updatePlan(); }
+function forgetPrefs() { try { localStorage.removeItem(PREF_KEY); } catch {} $("drivers").value = ""; C.on = {}; show("saved-note", false); updatePlan(); }
 
 // ------------------------------------------------------------------ início
 const BY_LABEL = { stops: "paradas", time: "tempo de rota", km: "km rodados" };
@@ -135,6 +135,7 @@ async function init() {
   $("ped-field").hidden = state.cfg.pedestrian === false;
   $("ped-on").checked = p.ped !== false; $("traffic").value = ["1", "1.2", "1.4"].includes(p.traffic) ? p.traffic : "1";
   if (p.drivers) { $("drivers").value = p.drivers; show("saved-note"); }
+  C.on = p.home || {};
   if (p.n) $("n-drivers").value = p.n;
   const fresh = p.v === 4;   // ajustes de divisão antigos (outra escala) não valem mais
   $("tolerance").value = fresh && p.tol != null ? p.tol : defaultToleranceMin();
@@ -200,6 +201,7 @@ async function init() {
   mapInit();
   zonesInit(p.pedstart);
   riskInit();
+  crewInit();
   numInit();
 }
 
@@ -637,7 +639,8 @@ function parseDrivers() {
     const where = parts.join("; ");
     const m = where.match(/^(-?\d{1,2}[.,]\d+)\s*[,; ]\s*(-?\d{1,3}[.,]\d+)$/);
     const start = !where ? {} : m ? { lat: parseFloat(m[1].replace(",", ".")), lon: parseFloat(m[2].replace(",", ".")) } : { address: where };
-    return { label: label || `Entregador ${i + 1}`, start, phone };
+    const name = label || `Entregador ${i + 1}`;
+    return { label: name, start: crewStart(name, start), phone };
   });
 }
 // Telefones por nome, lidos da lista atual (vale também para um resultado restaurado).
@@ -693,6 +696,7 @@ function initPresets() {
 }
 
 function updatePlan() {
+  crewRender();
   const d = parseDrivers(), home = d.filter((x) => x.start.address || x.start.lat != null).length;
   const by = $("balance-by").value, b = parseFloat($("balance").value), z = parseFloat($("zone").value);
   $("balance-out").textContent = pct(b); $("zone-out").textContent = pct(z);

@@ -168,7 +168,32 @@
       <button id="me" class="ghost">Adicionar entregador na minha localização</button>
       <span id="drivers-count" class="hint"></span>
     </div>
+    <div id="home-pick" class="home-pick" role="group" aria-label="De onde cada entregador sai" hidden>
+      <div class="home-head">
+        <h3 class="sub">Saída de hoje</h3>
+        <button id="home-all" class="ghost" type="button">Todos de casa</button>
+        <button id="home-none" class="ghost" type="button">Todos do ponto</button>
+      </div>
+      <ul id="home-list" class="out-list"></ul>
+    </div>
     <p id="saved-note" class="hint" hidden>Elenco lembrado neste navegador. <button id="forget" class="link">Esquecer</button></p>
+
+    <details class="adv" id="crew-box">
+      <summary><span>Entregadores cadastrados</span><span id="crew-summary" class="muted"></span><svg class="i chev"><use href="#i-chevron"/></svg></summary>
+      <div class="zones-body">
+        <p class="hint">Ficam salvos no pen drive, em data/entregadores.json. Endereço de casa é dado pessoal: o arquivo não vai para o repositório.</p>
+        <ul id="crew-list" class="out-list"></ul>
+        <div class="zgrid">
+          <div class="field"><label for="crew-name">Nome</label><input id="crew-name" type="text" maxlength="60" autocomplete="off"></div>
+          <div class="field"><label for="crew-home">Endereço de casa (opcional)</label><input id="crew-home" type="text" maxlength="200" autocomplete="off"></div>
+        </div>
+        <div class="actions tight">
+          <button id="crew-save" class="ghost" type="button">Salvar entregador</button>
+          <button id="crew-forget" class="ghost danger" type="button">Esquecer todos</button>
+        </div>
+        <p id="crew-msg" class="hint" role="status"></p>
+      </div>
+    </details>
 
     <fieldset class="presets" id="z-use" hidden>
       <legend>Zonas salvas</legend>
@@ -399,5 +424,6 @@
 <script src="/static/app.js"></script>
 <script src="/static/zones.js"></script>
 <script src="/static/risk.js"></script>
+<script src="/static/crew.js"></script>
 </body>
 </html>
