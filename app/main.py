@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import addrmemory, jobs, parity, pedestrian, riskzones, stamp, templates, zonegroups, zonestore, zones
+from . import addrmemory, driverstore, jobs, parity, pedestrian, riskzones, stamp, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
 from .extract import COLUMN_LABELS, NeedMapping, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
@@ -208,6 +208,29 @@ def risk_saved():
 def risk_save(body: riskzones.RiskZones):
     riskzones.save(body)
     return {"saved": len(body.zones)}
+
+
+@app.get("/api/entregadores")
+def drivers_saved():
+    return driverstore.load()
+
+
+@app.put("/api/entregadores")
+def drivers_save(body: driverstore.SavedDrivers):
+    driverstore.save(body)
+    return {"saved": len(body.drivers)}
+
+
+class LocateIn(BaseModel):
+    address: str = Field(min_length=3, max_length=200)
+
+
+@app.post("/api/entregadores/localizar")
+def drivers_locate(body: LocateIn):
+    geo = make_geocoder().geocode(_start_query(body.address), wide=True)
+    if geo and in_metro(geo.lat, geo.lon):
+        return {"found": True, "lat": geo.lat, "lon": geo.lon, "precision": geo.precision}
+    return {"found": False, "lat": None, "lon": None, "precision": None}
 
 
 # ------------------------------------------------------------------ pacote de mapa e atualização
