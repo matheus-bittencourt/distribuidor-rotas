@@ -51,3 +51,11 @@ def _isolated_drivers(tmp_path, monkeypatch):
     from app import driverstore
 
     monkeypatch.setattr(driverstore, "PATH", tmp_path / "entregadores.json")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_km(tmp_path, monkeypatch):
+    """Cada teste usa seu próprio histórico de km (nunca o data/km.json de verdade)."""
+    from app import kmlog
+
+    monkeypatch.setattr(kmlog, "PATH", tmp_path / "km.json")
