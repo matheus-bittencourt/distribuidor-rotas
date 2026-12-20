@@ -183,6 +183,8 @@ def step2_to_4(exe: Path):
         check(app.json("GET", "/api/zonas-risco")["zones"] == [], "nenhuma zona de risco vem pronta")
         app.json("PUT", "/api/zonas-risco", {"zones": [{"name": "Teste", "kind": "rua", "street": "Rua de Teste"}]})
         check((exe_dir / "data" / "zonas-risco.json").is_file(), "data/zonas-risco.json foi criado ao lado do executável")
+        check(app.json("GET", "/api/entregadores")["drivers"] == [], "nenhum entregador cadastrado vem pronto")
+        check(app.json("GET", "/api/km")["days"] == 0, "nenhum dia de km vem registrado")
     except Exception:
         print("\n--- saída do app ---\n" + app.output())
         raise

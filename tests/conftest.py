@@ -43,3 +43,19 @@ def _isolated_risk_zones(tmp_path, monkeypatch):
     from app import riskzones
 
     monkeypatch.setattr(riskzones, "PATH", tmp_path / "zonas-risco.json")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_drivers(tmp_path, monkeypatch):
+    """Cada teste usa seu próprio cadastro de entregadores (nunca o data/entregadores.json de verdade)."""
+    from app import driverstore
+
+    monkeypatch.setattr(driverstore, "PATH", tmp_path / "entregadores.json")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_km(tmp_path, monkeypatch):
+    """Cada teste usa seu próprio histórico de km (nunca o data/km.json de verdade)."""
+    from app import kmlog
+
+    monkeypatch.setattr(kmlog, "PATH", tmp_path / "km.json")

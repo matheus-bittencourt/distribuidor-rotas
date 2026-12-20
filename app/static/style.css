@@ -581,3 +581,22 @@ dialog .actions { margin-top: 1rem; }
 .rcard.off .zsw { background: transparent; border: 2px dashed #b91c1c; }
 h3.sub { font-size: .9375rem; margin: 1.25rem 0 .25rem; }
 .out-list .risk-tag { color: #b91c1c; font-weight: 600; }
+
+/* Entregadores cadastrados e saída de hoje */
+.home-pick { margin: .5rem 0 1rem; }
+.home-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.home-head h3.sub { margin: 0 auto 0 0; }
+.home-head button, #crew-list button.link { min-height: var(--tap); }
+#home-list li, #crew-list li { min-height: var(--tap); }
+#home-list label.check { margin-left: auto; }
+
+/* Relatório de km */
+.km-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin: .75rem 0; }
+.km-bar .hint { margin: 0; }
+.km-scroll { overflow-x: auto; margin: .75rem 0 .25rem; }
+#km-table { min-width: 44rem; }
+#km-table th[scope=row] { font-weight: 600; color: var(--ink); text-align: left; }
+#km-table tfoot th, #km-table tfoot td { border-top: 2px solid var(--line); font-weight: 700; }
+#km-panel .actions .field { margin: 0; }
+#km-panel select { min-height: var(--tap); }
+#km-csv { min-height: var(--tap); }
