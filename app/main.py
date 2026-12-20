@@ -5,6 +5,7 @@ Rodar:  .venv\\Scripts\\python -m uvicorn app.main:app --host 127.0.0.1 --port 8
 from __future__ import annotations
 
 import csv
+import datetime
 import io
 import re
 import threading
@@ -18,7 +19,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import addrmemory, driverstore, jobs, parity, pedestrian, riskzones, stamp, templates, zonegroups, zonestore, zones
+from . import addrmemory, driverstore, jobs, kmlog, parity, pedestrian, riskzones, stamp, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
 from .extract import COLUMN_LABELS, NeedMapping, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
@@ -913,6 +914,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 end, end_addr = ((seq[-1][0].lat, seq[-1][0].lon), seq[-1][0].address) if seq else (start, start_addr)
             return {
                 "index": i, "label": label, "mode": mode, "unassigned": i in unassigned, "group": "",
+                "own_start": i < len(own_start) and own_start[i],
                 "assignable": i in unassigned, "leftover": i == leftover,   # rota criada sem entregador
                 "start": {"lat": start[0], "lon": start[1], "address": start_addr},
                 "end": {"lat": end[0], "lon": end[1], "address": end_addr},
@@ -1150,6 +1152,87 @@ def result(job_id: str):
     if job.result is None:
         raise HTTPException(409, "Resultado ainda não disponível.")
     return job.result
+
+
+# ------------------------------------------------------------------ histórico de km por entregador
+
+class KmDayIn(BaseModel):
+    date: str | None = None
+
+
+def _km_rows(result: dict) -> tuple[list[kmlog.KmRow], int]:
+    """Linhas do registro do dia e quantas rotas ficaram de fora por não terem entregador."""
+    saved = driverstore.load()
+    calc = "estimativa" if str(result.get("matrix", "")).startswith("estimativa") else "ruas"
+    rows: list[kmlog.KmRow] = []
+    skipped = 0
+    for d in result["drivers"]:
+        if d["unassigned"]:
+            skipped += 1
+            continue
+        if d["count"] == 0:
+            continue
+        found = driverstore.find(saved, d["label"])
+        start = "a pe" if d["mode"] == "pe" else "casa" if d.get("own_start") else "ponto"
+        rows.append(kmlog.KmRow(name=found.name if found else d["label"], km=d["km"], deliveries=d["deliveries"],
+                                stops=d["count"], start=start, calc=calc))
+    return rows, skipped
+
+
+def _km_date(value: str | None) -> str | None:
+    """Valida AAAA-MM-DD com a mesma regra de KmDay; vazio vira None."""
+    if not value:
+        return None
+    try:
+        return kmlog.KmDay(date=value, saved_at="").date
+    except ValueError as exc:
+        raise HTTPException(422, "Data inválida; use AAAA-MM-DD.") from exc
+
+
+@app.post("/api/jobs/{job_id}/km")
+def km_register(job_id: str, body: KmDayIn):
+    job = _job(job_id)
+    with job.lock:
+        if job.result is None or job.state != "pronto":
+            raise HTTPException(409, "Calcule as rotas antes de registrar o dia.")
+        rows, skipped = _km_rows(job.result)
+    date = _km_date(body.date) or datetime.date.today().isoformat()
+    saved_at = datetime.datetime.now().isoformat(timespec="seconds")
+    try:
+        replaced = kmlog.record(kmlog.KmDay(date=date, saved_at=saved_at, rows=rows))
+    except ValueError as exc:
+        raise HTTPException(422, "Não foi possível registrar o dia: há mais rotas do que o limite do histórico.") from exc
+    return {"date": date, "saved_at": saved_at, "rows": len(rows), "skipped": skipped, "replaced": replaced}
+
+
+@app.get("/api/km")
+def km_report(de: str | None = None, ate: str | None = None):
+    start, end = _km_date(de), _km_date(ate)
+    log = kmlog.load()
+    out = kmlog.summarize(log, start, end)
+    out["dates"] = [{"date": d.date, "saved_at": d.saved_at, "rows": len(d.rows), "km": round(sum(r.km for r in d.rows), 1)}
+                    for d in log.days if (not start or d.date >= start) and (not end or d.date <= end)]
+    return out
+
+
+@app.get("/api/km.csv")
+def km_csv(de: str | None = None, ate: str | None = None):
+    text = "\ufeff" + kmlog.to_csv(kmlog.load(), _km_date(de), _km_date(ate))
+    return Response(text.encode("utf-8"), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="km.csv"'})
+
+
+@app.delete("/api/km/{date}")
+def km_remove(date: str):
+    if not kmlog.remove(date):
+        raise HTTPException(404, "Não há registro nesta data.")
+    return {"removed": True}
+
+
+@app.delete("/api/km")
+def km_clear():
+    kmlog.clear()
+    return {"cleared": True}
 
 
 @app.post("/api/jobs/{job_id}/quem")
