@@ -202,6 +202,7 @@ async function init() {
   zonesInit(p.pedstart);
   riskInit();
   crewInit();
+  kmInit();
   numInit();
 }
 
@@ -1238,6 +1239,7 @@ function renderResult(r, opts = {}) {
   // espera o layout assentar e a restauração de rolagem do navegador (no recarregamento o painel acabou de aparecer)
   if (!opts.keepScroll) setTimeout(() => $("s3").scrollIntoView({ behavior: "smooth", block: "start" }), 300);
   if (r.manual_moves) $("calc-notes").textContent += ` ${r.manual_moves} parada${r.manual_moves > 1 ? "s" : ""} movida${r.manual_moves > 1 ? "s" : ""} à mão: o equilíbrio pode ter piorado.`;
+  kmOnResult();
 }
 
 // ---- mover uma parada para outro entregador de moto, com o antes e depois dos dois

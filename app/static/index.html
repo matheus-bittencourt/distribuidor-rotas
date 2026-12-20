@@ -331,6 +331,7 @@
   <section class="panel" id="s3" hidden>
     <h2>Rotas</h2>
     <div id="summary" class="summary"></div>
+    <div class="km-bar"><button id="km-register" class="ghost" type="button">Registrar o dia no relatório de km</button><span id="km-status" class="hint" role="status"></span></div>
     <div class="sendbar" id="sendbar">
       <div class="sendbar-status">
         <strong id="sent-count"></strong>
@@ -381,6 +382,41 @@
     </div>
   </section>
 
+  <section class="panel" id="km-panel">
+    <details class="adv" id="km-box">
+      <summary><span>Relatório de km</span><span id="km-summary" class="muted"></span><svg class="i chev"><use href="#i-chevron"/></svg></summary>
+      <div class="zones-body">
+        <p class="hint">Km planejado pelo app, não o rodado de fato. Fica no pen drive, em data/km.json.</p>
+        <div class="field"><label for="km-period">Período</label>
+          <select id="km-period">
+            <option value="7">Últimos 7 dias</option>
+            <option value="30" selected>Últimos 30 dias (padrão)</option>
+            <option value="mes">Mês atual</option>
+            <option value="tudo">Tudo</option>
+          </select></div>
+        <div class="km-scroll" role="region" aria-label="Tabela do relatório de km, role para os lados se precisar" tabindex="0">
+          <table id="km-table">
+            <caption class="sr">Km planejado por entregador no período escolhido</caption>
+            <thead><tr><th scope="col">Entregador</th><th scope="col" class="num">Dias</th><th scope="col" class="num">Km total</th><th scope="col" class="num">Km por dia</th><th scope="col" class="num">Entregas</th><th scope="col" class="num">Km por entrega</th><th scope="col" class="num">Km/dia saindo de casa</th><th scope="col" class="num">Km/dia saindo do ponto</th></tr></thead>
+            <tbody></tbody>
+            <tfoot></tfoot>
+          </table>
+        </div>
+        <p id="km-total" class="hint"></p>
+        <p id="km-estimated" class="hint warnline" hidden></p>
+        <div class="actions tight">
+          <a id="km-csv" class="btn ghost" href="#">Baixar planilha (CSV)</a>
+        </div>
+        <div class="actions tight">
+          <div class="field"><label for="km-day">Dia registrado</label><select id="km-day"></select></div>
+          <button id="km-remove" class="ghost" type="button">Remover este dia</button>
+          <button id="km-forget" class="ghost danger" type="button">Esquecer o histórico</button>
+        </div>
+        <p id="km-msg" class="hint" role="status"></p>
+      </div>
+    </details>
+  </section>
+
   <section class="panel" id="empty" aria-label="Como usar">
     <div id="guide-home"></div>
     <p class="busy" id="empty-busy" role="status" hidden></p>
@@ -425,5 +461,6 @@
 <script src="/static/zones.js"></script>
 <script src="/static/risk.js"></script>
 <script src="/static/crew.js"></script>
+<script src="/static/km.js"></script>
 </body>
 </html>
