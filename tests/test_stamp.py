@@ -1,4 +1,4 @@
-"""Número da zona no envelope: ao lado do rótulo DESTINATÁRIO (bloco impresso de cabeça para baixo), sem cobrir nada.
+"""Código da rota no envelope: ao lado do rótulo DESTINATÁRIO (bloco impresso de cabeça para baixo), sem cobrir nada.
 PDFs fictícios, gerados aqui no mesmo leiaute."""
 import importlib.util
 import io
@@ -14,8 +14,9 @@ from app import extract as ex
 from app import main, pageink, stamp
 from test_intimacoes import PAGES
 from test_multi_files import _send, _wait
+from test_pedestrian import INSIDE, OUTSIDE, _job_with
 from test_pageink import _dict, formulario, imagem, stream, xobjects
-from test_zone_groups import _solve
+from test_zone_groups import LESTE, NORTE, _solve
 
 client = TestClient(main.app)
 BLOCO = [("DESTINATÁRIO", 361.5), ("EMPRESA FICTICIA DE TESTE LTDA", 380.9), ("RUA EXEMPLO DOS TESTES 100   - BAIRRO MODELO", 391.2),
@@ -50,11 +51,11 @@ def runs(data, page=0):
     return stamp.text_runs(PdfReader(io.BytesIO(data)).pages[page])
 
 
-def stamped(data, name="Norte", seq="3/24"):
+def stamped(data, route="B", seq="3/24"):
     w = PdfWriter()
     p = w.add_page(PdfReader(io.BytesIO(data)).pages[0])
     slot = stamp.find_slot(p)
-    assert slot is not None and stamp.apply(p, slot, name, seq)
+    assert slot is not None and stamp.apply(p, slot, route, seq)
     buf = io.BytesIO()
     w.write(buf)
     return slot, buf.getvalue()
@@ -65,7 +66,7 @@ def test_carimba_ao_lado_do_rotulo_girado_e_sem_perder_texto():
     slot, out = stamped(base)
     after = runs(out)
     new = [r for r in after if "3/24" in r.text]
-    assert len(new) == 1 and new[0].flipped and new[0].text == "ROTA NORTE  3/24"
+    assert len(new) == 1 and new[0].flipped and new[0].text == "ROTA B  3/24"
     assert new[0].y == pytest.approx(361.5, abs=0.1)
     label = next(r for r in after if r.text.startswith("DESTINAT"))
     block = min(r.box[0] for r in runs(base))
@@ -73,21 +74,10 @@ def test_carimba_ao_lado_do_rotulo_girado_e_sem_perder_texto():
     assert [r.text for r in runs(base)] == [r.text for r in after if "3/24" not in r.text]
 
 
-def test_nome_enorme_e_abreviado_e_o_numero_fica():
-    _, out = stamped(pdf([AR]), "Zona Muito Extensa do Extremo Sul e das Ilhas", "123/456")
-    new = next(r for r in runs(out) if "123/456" in r.text)
-    assert new.text.endswith("123/456") and new.size >= 7 and len(new.text) < 40
-
-
-def test_rota_nao_se_repete_e_o_nome_nao_aparece_sem_ela():
-    _, out = stamped(pdf([AR]), "Rota 2")
-    assert next(r for r in runs(out) if "3/24" in r.text).text == "ROTA 2  3/24"
-    _, out = stamped(pdf([AR]), "")
-    assert next(r for r in runs(out) if "3/24" in r.text).text == "3/24"
-    # espaço apertado: ou sai com "ROTA" na frente, ou só o número; nunca o nome solto ao lado de DESTINATÁRIO
-    for room in range(20, 130, 3):
-        fit = stamp._fit(stamp._tag("ANA MARIA"), "3/24", room)
-        assert fit is None or fit[0] == "3/24" or fit[0].startswith("ROTA ")
+def test_codigo_nunca_e_abreviado():
+    for room in range(10, 130):
+        fit = stamp._fit("ROTA AB", "3/24", room)
+        assert fit is None or fit[0] in ("ROTA AB  3/24", "3/24")
 
 
 def test_sem_bloco_ou_sem_espaco_nao_carimba():
@@ -283,20 +273,29 @@ def _job_intimacoes(monkeypatch, pages_text):
     return jid
 
 
+TUDO = [[-30.2, -51.3], [-30.2, -51.0], [-29.9, -51.0], [-29.9, -51.3]]
+
+
+def _seqs(d):
+    return [x["seq"] for s in d["stops"] for x in s["deliveries"]]
+
+
 def test_numeracao_nas_rotas_no_pdf_e_no_csv(monkeypatch):
     jid = _job_intimacoes(monkeypatch, PAGES)
-    res = _solve(jid, [], drivers=[{"label": "Ana"}])
+    res = _solve(jid, [{"name": "Sul", "polygon": TUDO, "drivers": [0]}], drivers=[{"label": "Ana"}])
     d = res["drivers"][0]
-    seqs = [x["seq"] for s in d["stops"] for x in s["deliveries"]]
+    seqs = _seqs(d)
     total = d["deliveries"]
-    assert d["stamp"] == "Ana" and seqs == [f"{i}/{total}" for i in range(1, total + 1)] and res["stamp_failed"] == []
-    out = client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0").content
-    found = [r.text for p in PdfReader(io.BytesIO(out)).pages for r in stamp.text_runs(p) if r.text.startswith("ROTA ANA")]
-    assert [t.split()[-1] for t in found] == seqs
+    assert d["route"] == "A" and seqs == [f"{i}/{total}" for i in range(1, total + 1)] and res["stamp_failed"] == []
+    out = client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0")
+    assert 'filename="intimacoes-rota-A.pdf"' in out.headers["content-disposition"]
+    texts = [r.text for p in PdfReader(io.BytesIO(out.content)).pages for r in stamp.text_runs(p)]
+    assert [t for t in texts if t.startswith("ROTA ")] == [f"ROTA A  {s}" for s in seqs]
+    assert not any("ANA" in t or "SUL" in t.upper() for t in texts if "/" in t)
     plain = client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0&numerar=0").content
-    assert not any("ANA " in r.text for p in PdfReader(io.BytesIO(plain)).pages for r in stamp.text_runs(p))
+    assert not any(r.text.startswith("ROTA ") for p in PdfReader(io.BytesIO(plain)).pages for r in stamp.text_runs(p))
     csv = client.get(f"/api/jobs/{jid}/export.csv").text.splitlines()
-    assert csv[0].endswith(";numero") and csv[1].endswith(f";1/{total}")
+    assert csv[0].endswith(";numero;rota") and csv[1].endswith(f";1/{total};A")
 
 
 def test_pagina_sem_bloco_aparece_como_nao_carimbada(monkeypatch):
@@ -317,10 +316,15 @@ def test_nao_carimbadas_de_dois_pdfs_dizem_o_arquivo(monkeypatch):
     assert res["stamp_failed"] == [{"file": "a.pdf", "pages": [1, 3]}, {"file": "b.pdf", "pages": [1]}]
 
 
-def test_nome_do_carimbo():
-    assert main._stamp_name({"group": "Sul", "mode": "moto", "label": "Ana"}) == "Sul"
-    assert main._stamp_name({"group": "", "mode": "pe", "label": "A pé (Centro)"}) == "CENTRO"
-    assert main._stamp_name({"group": "", "mode": "moto", "label": "Ana"}) == "Ana"
+def _cada_rota_conta_a_sua(drivers):
+    for d in drivers:
+        assert _seqs(d) == [f"{i}/{d['deliveries']}" for i in range(1, d["deliveries"] + 1)]
+
+
+def _mover(jid, src, to):
+    r = client.post(f"/api/jobs/{jid}/move", json={"stop": src["stops"][0]["id"], "to": to, "preview": False})
+    assert r.status_code == 200, r.text
+    return client.get(f"/api/jobs/{jid}/result").json()["drivers"]
 
 
 def test_mover_parada_renumera(monkeypatch):
@@ -328,29 +332,36 @@ def test_mover_parada_renumera(monkeypatch):
     res = _solve(jid, [], drivers=[{"label": "Ana"}, {"label": "Bia"}])
     src = next(d for d in res["drivers"] if d["stops"])
     to = next(d["index"] for d in res["drivers"] if d["index"] != src["index"])
-    r = client.post(f"/api/jobs/{jid}/move", json={"stop": src["stops"][0]["id"], "to": to, "preview": False})
-    assert r.status_code == 200, r.text
-    for d in client.get(f"/api/jobs/{jid}/result").json()["drivers"]:
-        seqs = [x["seq"] for s in d["stops"] for x in s["deliveries"]]
-        assert seqs == [f"{i}/{d['deliveries']}" for i in range(1, d["deliveries"] + 1)]
+    after = _mover(jid, src, to)
+    assert [d["route"] for d in after] == ["A", "B"]          # o código não muda com a parada
+    _cada_rota_conta_a_sua(after)
 
 
-def test_dois_entregadores_na_mesma_zona_nao_repetem_numero(monkeypatch):
+def test_dois_entregadores_na_mesma_zona_contam_cada_um_o_seu(monkeypatch):
     jid = _job_intimacoes(monkeypatch, PAGES)
-    tudo = [[-30.2, -51.3], [-30.2, -51.0], [-29.9, -51.0], [-29.9, -51.3]]
-    res = _solve(jid, [{"name": "Sul", "polygon": tudo, "drivers": [0, 1]}], drivers=[{"label": "Ana"}, {"label": "Bia"}])
-    routes = [d for d in res["drivers"] if d["group"] == "Sul"]
-    total = sum(d["deliveries"] for d in routes)
-    seqs = [x["seq"] for d in routes for s in d["stops"] for x in s["deliveries"]]
-    assert seqs == [f"{i}/{total}" for i in range(1, total + 1)]
-    assert routes[1]["stamp_range"] == [routes[0]["deliveries"] + 1, total, total]
+    res = _solve(jid, [{"name": "Sul", "polygon": TUDO, "drivers": [0, 1]}], drivers=[{"label": "Ana"}, {"label": "Bia"}])
+    routes = res["drivers"]
+    assert [d["route"] for d in routes] == ["A", "B"] and all(d["group"] == "Sul" for d in routes)
+    _cada_rota_conta_a_sua(routes)
     src = next(d for d in routes if d["stops"])
     to = next(d["index"] for d in routes if d["index"] != src["index"])
-    r = client.post(f"/api/jobs/{jid}/move", json={"stop": src["stops"][0]["id"], "to": to, "preview": False})
-    assert r.status_code == 200, r.text
-    after = client.get(f"/api/jobs/{jid}/result").json()["drivers"]
-    seqs = [x["seq"] for d in after if d["group"] == "Sul" for s in d["stops"] for x in s["deliveries"]]
-    assert seqs == [f"{i}/{total}" for i in range(1, total + 1)]
+    _cada_rota_conta_a_sua(_mover(jid, src, to))
+
+
+def _com_livre_zona_pe_e_sem_entregador(monkeypatch):
+    """Uma rota livre, uma de zona com entregador, uma de zona sem ninguém e a do Centro, a pé."""
+    zonas = [{"name": "Leste", "polygon": LESTE, "drivers": [1]}, {"name": "Norte", "polygon": NORTE}]
+    return _solve(_job_with(INSIDE + OUTSIDE), zonas, drivers=[{"label": "Ana"}, {"label": "Bia"}])
+
+
+def test_codigo_e_contagem_em_todo_tipo_de_rota(monkeypatch):
+    res = _com_livre_zona_pe_e_sem_entregador(monkeypatch)
+    assert [(d["mode"], d["group"], d["unassigned"]) for d in res["drivers"]] == [
+        ("moto", "", False), ("moto", "Leste", False), ("moto", "Norte", True), ("pe", "", False)]
+    assert [d["route"] for d in res["drivers"]] == ["A", "B", "C", "D"]
+    for d in res["drivers"]:
+        assert _seqs(d) == [f"{i}/{d['deliveries']}" for i in range(1, d["deliveries"] + 1)]
+        assert "stamp" not in d and "stamp_range" not in d
 
 
 # ---------------------------------------------------------------- fontes em que o byte não é a letra

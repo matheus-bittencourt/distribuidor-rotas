@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import addrmemory, driverstore, jobs, kmlog, parity, pedestrian, riskzones, stamp, templates, zonegroups, zonestore, zones
+from . import addrmemory, driverstore, jobs, kmlog, parity, pedestrian, riskzones, routecode, stamp, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
 from .extract import COLUMN_LABELS, NeedMapping, check_city, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
@@ -748,27 +748,15 @@ def _zone_specs(req: SolveIn, geocoder=None) -> list[zonegroups.ZoneSpec]:
     return out
 
 
-def _stamp_name(d: dict) -> str:
-    """Nome que vai junto do número no envelope: a zona; "CENTRO" na rota do Centro; senão o entregador."""
-    return d["group"] or ("CENTRO" if d["mode"] == "pe" else d["label"])
-
-
 def _number(drivers: list[dict]) -> None:
-    """N/total de cada entrega, na ordem de visita. Rotas com o mesmo nome no envelope (vários entregadores numa
-    zona) dividem uma contagem só: uma leva 1 a 12 de 24, a seguinte 13 a 24. Assim nenhum número se repete."""
-    totals: Counter = Counter()
-    for d in drivers:
-        d["stamp"] = _stamp_name(d)
-        totals[d["stamp"].upper()] += d["deliveries"]
-    done: Counter = Counter()
-    for d in drivers:
-        key = d["stamp"].upper()
-        first = done[key] + 1
+    """Código de cada rota, pela posição na lista, e N/total de cada entrega dela, na ordem de visita."""
+    for i, d in enumerate(drivers):
+        d["route"] = routecode.code(i)
+        n = 0
         for row in d["stops"]:
             for x in row["deliveries"]:
-                done[key] += 1
-                x["seq"] = f"{done[key]}/{totals[key]}"
-        d["stamp_range"] = [first, done[key], totals[key]]
+                n += 1
+                x["seq"] = f"{n}/{d['deliveries']}"
 
 
 def _slot(job: jobs.Job, stop, readers: dict) -> tuple[int, object] | None:
@@ -1229,7 +1217,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             old_total = by_idx[src]["total_min"] + by_idx[to]["total_min"]
             res_["drivers"] = [nsrc if d["index"] == src else nto if d["index"] == to else d for d in res_["drivers"]]
             res_["total_min"] += nsrc["total_min"] + nto["total_min"] - old_total
-            _number(res_["drivers"])      # a contagem é por zona: as outras rotas dela também mudam
+            _number(res_["drivers"])      # cada rota conta a sua: só as duas mexidas mudam de números
             by2 = {d["index"]: d for d in res_["drivers"]}
             for z in res_["zones"]:
                 z["deliveries"] = sum(by2[g]["deliveries"] for g in z["drivers"])
@@ -1376,7 +1364,7 @@ def km_clear():
 
 @app.post("/api/jobs/{job_id}/quem")
 def set_courier(job_id: str, body: WhoIn):
-    """"Quem leva?": dá nome a uma rota calculada sem entregador, sem recalcular. O número no envelope continua o da zona."""
+    """"Quem leva?": dá nome a uma rota calculada sem entregador, sem recalcular. O envelope não muda: leva o código da rota."""
     job = _job(job_id)
     found = job.result
     if job.state != "pronto" or found is None:
@@ -1437,7 +1425,7 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
             raise HTTPException(404, "Entregador não encontrado.")
         ids = [x["id"] for d in drivers for r in d["stops"] for x in r["deliveries"]]
         if numerar:
-            marks = {x["id"]: (d["stamp"], x["seq"]) for d in drivers for r in d["stops"] for x in r["deliveries"]}
+            marks = {x["id"]: (d["route"], x["seq"]) for d in drivers for r in d["stops"] for x in r["deliveries"]}
     readers: dict[int, PdfReader] = {}     # um por PDF de origem (a lista pode vir de vários)
     writer = PdfWriter()
     for i in ids:
@@ -1459,7 +1447,7 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
     buf = io.BytesIO()
     writer.write(buf)
     name = (f"intimacao-pagina-{job.stops[stop].pages[0] + 1}" if stop is not None
-            else "intimacoes-de-fora" if fora else "intimacoes" if driver is None else f"intimacoes-rota-{driver + 1}")
+            else "intimacoes-de-fora" if fora else "intimacoes" if driver is None else f"intimacoes-rota-{drivers[0]['route']}")
     return Response(buf.getvalue(), media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="{name}.pdf"'})
 
@@ -1473,14 +1461,14 @@ def export_csv(job_id: str, driver: int | None = None):
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["entregador", "ordem", "nome", "endereco", "codigo_rastreio", "zona", "latitude", "longitude",
-                "chegada_estimada_min", "distancia_trecho_km", "numero"])
+                "chegada_estimada_min", "distancia_trecho_km", "numero", "rota"])
     for d in found["drivers"]:
         if driver is not None and d["index"] != driver:
             continue
         for r in d["stops"]:
             for x in r["deliveries"]:  # uma linha por entrega; a ordem se repete nas entregas da mesma parada
                 w.writerow([d["label"], r["order"], x["name"], x["address"], x["code"], r["zone"],
-                            r["lat"], r["lon"], r["eta_min"], r["leg_km"], x["seq"]])
+                            r["lat"], r["lon"], r["eta_min"], r["leg_km"], x["seq"], d["route"]])
     return Response(
         ("﻿" + buf.getvalue()).encode("utf-8"), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="rotas.csv"'},

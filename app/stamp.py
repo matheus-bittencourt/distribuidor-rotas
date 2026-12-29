@@ -1,4 +1,4 @@
-"""Número da zona no envelope ("ROTA NORTE  3/24"), nas páginas das intimações que o app gera.
+"""Código da rota no envelope ("ROTA B  3/24"), nas páginas das intimações que o app gera.
 
 Na página do aviso de recebimento, o bloco do destinatário é impresso de cabeça para baixo e é ele que aparece na
 janela do envelope. O número vai na linha do rótulo DESTINATÁRIO, à direita dele na leitura, dentro da largura do
@@ -7,8 +7,8 @@ livre é sem texto, sem imagem e sem desenho (o código de barras), e conferido:
 São duas leituras do texto: a do pypdf, em linhas, diz qual é o rótulo e o bloco, e portanto onde carimbar; a nossa
 (`_Reader`) mede onde cada palavra aparece, com a fonte e o espaçamento dela, e diz se o lugar está livre.
 Texto que se lê como branco sem ser um espaço da fonte (letra que não se sabe decodificar) conta como tinta.
-Nada do texto original é coberto, e o arquivo enviado não é alterado. O nome vem sempre depois de "ROTA": solto ao lado
-de DESTINATÁRIO, o nome do entregador parece o de quem recebe.
+Nada do texto original é coberto, e o arquivo enviado não é alterado.
+Sai só o código da rota, sem nome de pessoa nem de zona: solto ao lado de DESTINATÁRIO, um nome parece o de quem recebe.
 """
 from __future__ import annotations
 
@@ -414,34 +414,20 @@ def _width(text: str, size: float) -> float:
     return sum(_BOLD.get(c, 700) for c in text) * size / 1000
 
 
-def _tag(name: str) -> str:
-    """"ana" -> "ROTA ANA"; quem já se chama "Rota 2" não ganha outra "ROTA"."""
-    name = name.upper().strip()
-    return name if not name or name == "ROTA" or name.startswith("ROTA ") else f"ROTA {name}"
-
-
-def _fit(name: str, seq: str, room: float) -> tuple[str, float] | None:
-    """Maior corpo em que cabe "NOME  N/total"; no menor, o nome é abreviado. O número nunca é cortado."""
-    full = f"{name}  {seq}" if name else seq
+def _fit(tag: str, seq: str, room: float) -> tuple[str, float] | None:
+    """Maior corpo em que cabe "ROTA B  3/24"; sem espaço, só o número. O código nunca é abreviado: seria outra rota."""
+    full = f"{tag}  {seq}"
     size = MAX_SIZE
     while size >= MIN_SIZE:
         if _width(full, size) <= room:
             return full, size
         size -= 0.5
-    short = name
-    while short:
-        short = short[:-1].rstrip()
-        if short == "ROTA":          # não sobrou nada do nome: vai só o número
-            short = ""
-        text = f"{short}.  {seq}" if short else seq
-        if _width(text, MIN_SIZE) <= room:
-            return text, MIN_SIZE
     return (seq, MIN_SIZE) if _width(seq, MIN_SIZE) <= room else None
 
 
-def apply(page, slot: Slot, name: str, seq: str) -> bool:
+def apply(page, slot: Slot, route: str, seq: str) -> bool:
     """Carimba a página (que já deve pertencer a um PdfWriter)."""
-    fit = _fit(_tag(name), seq, slot.start - slot.end)
+    fit = _fit(f"ROTA {route}", seq, slot.start - slot.end)
     if fit is None:
         return False
     text, size = fit

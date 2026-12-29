@@ -917,7 +917,7 @@ function whoForm(d) {
 const SEP = "\n\n———\n\n";
 // Mensagem 1: a rota (paradas na ordem). Mensagem 2: só os links do Maps. Enviadas em sequência.
 function routeText(d, depotAddr) {
-  const lines = [`*${d.label}* — ${d.count} paradas, ${d.deliveries} entregas (~${fmtMin(d.total_min)}, ~${Math.round(d.km)} km)`, ""];
+  const lines = [`*Rota ${d.route} — ${d.label}* — ${d.count} paradas, ${d.deliveries} entregas (~${fmtMin(d.total_min)}, ~${Math.round(d.km)} km)`, ""];
   const one = (x) => `${x.name} — ${addrText(x)}${x.code ? ` [${x.code}]` : ""}`;
   d.stops.forEach((s) => {
     if (s.n_deliveries > 1) { lines.push(`${s.order}. ${s.n_deliveries} entregas neste endereço:`); s.deliveries.forEach((x) => lines.push(`   • ${one(x)}`)); }
@@ -927,7 +927,7 @@ function routeText(d, depotAddr) {
   return lines.join("\n");
 }
 function linksText(d) {
-  const lines = [`*${d.label}* — links do Maps`, "Abra na ordem: o 1º parte da sua localização atual e cada seguinte começa onde o anterior terminou.", ""];
+  const lines = [`*Rota ${d.route} — ${d.label}* — links do Maps`, "Abra na ordem: o 1º parte da sua localização atual e cada seguinte começa onde o anterior terminou.", ""];
   d.links.forEach((l, i) => lines.push(`Trecho ${i + 1} (${l.first > l.last ? "última parada" : `paradas ${l.first}–${l.last}`}${l.ends_at_depot ? " → chegada" : ""}):`, l.url, ""));
   return lines.join("\n").trim();
 }
@@ -1068,7 +1068,7 @@ function sheetFor(d, r) {
     k === 0 ? el("td", { class: "c-eta", rowspan: String(s.deliveries.length) }, fmtMin(s.eta_min)) : "",
     el("td", { class: "c-ok" }, el("span", { class: "box" }))))));
   return el("section", { class: "sheet" },
-    el("h1", {}, `Rota — ${d.label}`),
+    el("h1", {}, `Rota ${d.route} — ${d.label}`),
     el("p", { class: "meta" }, `${today} · ${d.count} paradas · ${d.deliveries} entregas · ~${fmtMin(d.total_min)} · ~${Math.round(d.km)} km`),
     el("p", { class: "meta" }, d.mode === "pe"
       ? `A pé · Partida: ${d.start.address || `${d.start.lat.toFixed(5)}, ${d.start.lon.toFixed(5)}`} · Termina na última entrega`
@@ -1099,8 +1099,8 @@ function summarySheet(r) {
       ...(r.risk?.out || r.risk?.included ? [line("Zona de risco", `${r.risk.out} fora do dia${r.risk.included ? ` · ${r.risk.included} incluída${r.risk.included > 1 ? "s" : ""} só hoje` : ""}`)] : []),
       ...(r.manual_moves ? [line("Paradas movidas à mão", String(r.manual_moves))] : []),
       line("Como foi calculado", `${r.matrix.startsWith("estimativa") ? "tempos e km estimados em linha reta" : "tempos e km pelas ruas"}${(r.traffic || 1) > 1 ? `, deslocamento com +${Math.round((r.traffic - 1) * 100)}% de trânsito` : ""} · folga de ${Math.round((r.tolerance_seconds ?? 0) / 60)} min por entrega`))),
-    el("table", {}, el("thead", {}, el("tr", {}, ...["Linha", "Entregador", "Zona", "Paradas", "Entregas", "Tempo", "Km"].map((h) => el("th", {}, h)))),
-      el("tbody", {}, ...dr.map((d) => el("tr", {}, el("td", { class: "c-n" }, String(d.index + 1)), el("td", {}, d.label),
+    el("table", {}, el("thead", {}, el("tr", {}, ...["Rota", "Entregador", "Zona", "Paradas", "Entregas", "Tempo", "Km"].map((h) => el("th", {}, h)))),
+      el("tbody", {}, ...dr.map((d) => el("tr", {}, el("td", { class: "c-n" }, d.route), el("td", {}, d.label),
         el("td", {}, d.group || (d.mode === "pe" ? "A pé" : d.zones[0]?.name || "–")), el("td", {}, String(d.count)), el("td", {}, String(d.deliveries)), el("td", {}, fmtMin(d.total_min)), el("td", {}, `${Math.round(d.km)}`))))),
     el("p", { class: "foot" }, "Tempos e km são estimativas, sem trânsito em tempo real. Este resumo não traz nomes nem endereços de clientes."));
 }
@@ -1182,7 +1182,7 @@ function renderResult(r, opts = {}) {
   const leftover = dr.find((d) => d.leftover);   // sobra sem ninguém livre
   const outside = n - eq.length, zoneRoutes = dr.filter((d) => d.group && d !== leftover).length;
   const outsideDriver = (d) => !!d.group || d.mode === "pe";
-  const plate = (d) => { const k = dr.indexOf(d); return el("span", { class: "swatch mini", style: `background:${color(k)}`, title: d.label }, String(k + 1)); };
+  const plate = (d) => el("span", { class: "swatch mini", style: `background:${color(dr.indexOf(d))}`, title: d.label }, d.route);
   const multi = all.filter((s) => s.n_deliveries > 1).length;
   if (multi) notes.push(`${multi} paradas reúnem várias entregas no mesmo endereço (casa ou condomínio)`);
   if (zones.length) notes.push(`${zones.length} zona${zones.length > 1 ? "s" : ""} desenhada${zones.length > 1 ? "s" : ""}: cada uma é dividida só entre os entregadores dela`);
@@ -1240,7 +1240,7 @@ function renderResult(r, opts = {}) {
   renderLeftOut();
   $("calc-notes").textContent = notes.join(" · ") + ".";
   const byStreet = r.drivers.some((d) => d.path);
-  $("legend").textContent = "Cada cor é uma rota e o número marca a primeira parada dela. Círculo grande = partida; pino azul = chegada. "
+  $("legend").textContent = "Cada cor é uma rota e a letra dela marca a primeira parada. Círculo grande = partida; pino azul = chegada. "
     + (byStreet ? "Linhas seguem as ruas." : "Linhas retas, não as ruas.") + (walker ? " Contorno tracejado = zona do entregador a pé." : "") + ((r.zones || []).length ? " Contornos coloridos = zonas que você desenhou." : "");
   $("csv-all").href = `/api/jobs/${state.job}/export.csv`;
   $("pdf-all").href = pdfHref(""); $("pdf-all").hidden = $("numerar-field").hidden = !r.has_pages;
@@ -1272,7 +1272,7 @@ function renderResult(r, opts = {}) {
     const more = el("details", { class: "more" },
       el("summary", { "aria-label": `Mais ações de ${d.label}` }, "Mais", icon("chevron")),
       el("div", { class: "menu" },
-        el("button", { onclick: () => { more.open = false; printSheets([d], `Rota ${d.label}`); } }, icon("print"), " Imprimir lista completa"),
+        el("button", { onclick: () => { more.open = false; printSheets([d], `Rota ${d.route} — ${d.label}`); } }, icon("print"), " Imprimir lista completa"),
         el("button", { class: "mark-sent", onclick: () => { more.open = false; toggleSent(i); } }, icon("check"), " Marcar como enviado, sem copiar"),
         el("a", { href: d.links[0].url, target: "_blank", rel: "noopener", onclick: () => (more.open = false) }, icon("map"), " Abrir trecho 1 no Maps (nova aba)"),
         ...(r.has_pages ? [el("a", { "data-pdf": `driver=${d.index}`, href: pdfHref(`driver=${d.index}`), target: "_blank", rel: "noopener", onclick: () => (more.open = false) },
@@ -1280,9 +1280,9 @@ function renderResult(r, opts = {}) {
         el("a", { href: `/api/jobs/${state.job}/export.csv?driver=${d.index}`, onclick: () => (more.open = false) }, icon("download"), " CSV desta rota")));
     const zoneTxt = d.unassigned ? "sem entregador" : d.group ? d.group : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
     const head = el("div", { class: "dhead" },
-      el("span", { class: "swatch", style: `background:${color(i)}` }, String(i + 1)),
+      el("span", { class: "swatch", style: `background:${color(i)}` }, d.route),
       el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado")),
-        ...(r.has_pages && d.deliveries ? [el("span", { class: "envs" }, `Envelopes ${d.stamp} ${d.stamp_range[0]}${d.stamp_range[1] > d.stamp_range[0] ? `–${d.stamp_range[1]}` : ""} de ${d.stamp_range[2]}`)] : [])),
+        ...(r.has_pages && d.deliveries ? [el("span", { class: "envs" }, `Envelopes ${d.route} 1${d.deliveries > 1 ? `–${d.deliveries}` : ""}`)] : [])),
       el("div", { class: "dnums" }, el("span", {}, `${d.count} paradas · ${d.deliveries} entregas`), el("span", {}, fmtMin(d.total_min)), el("span", {}, `${Math.round(d.km)} km`)),
       el("div", { class: "bar" + (outsideDriver(d) ? " hatch" : ""), role: "img", "aria-label": `${d.label}: ${CRIT[by]} em relação à maior rota livre, ${Math.round((metric(d) / maxM) * 100)}%${outsideDriver(d) ? " (fora do equilíbrio das livres)" : ""}`, style: `--bar:${color(i)}` }, el("i", { style: `width:${Math.min(100, (metric(d) / maxM) * 100)}%` })),
       el("div", { class: "dact" }, copyRoute, copyLinks, more),
@@ -1312,7 +1312,7 @@ function moveSelect(d, s) {
   const sel = el("select", { class: "move", "aria-label": `Mover a parada ${s.order} (${s.name}) para outro entregador` },
     el("option", { value: "" }, "Mover para…"),
     ...state.result.drivers.filter((x) => x.mode === "moto" && x.index !== d.index)
-      .map((x) => el("option", { value: String(x.index) }, `${x.index + 1} · ${x.label}${x.group ? ` (${x.group})` : ""}`)));
+      .map((x) => el("option", { value: String(x.index) }, `${x.route} · ${x.label}${x.group ? ` (${x.group})` : ""}`)));
   sel.addEventListener("change", () => startMove(s, sel));
   return sel;
 }
@@ -1335,12 +1335,11 @@ async function startMove(s, sel) {
     ? `Entre as rotas livres: tempo ${rangeTxt(free.map((x) => x.total_min), fmtMin)} → ${rangeTxt(freeAfter.map((x) => x.total_min), fmtMin)} · entregas ${rangeTxt(free.map((x) => x.deliveries), String)} → ${rangeTxt(freeAfter.map((x) => x.deliveries), String)}.`
     : "Nenhuma das duas é uma rota livre: as faixas de equilíbrio das livres não mudam.";
   const marked = [pv.from, pv.to].filter((k) => state.sent[k] && (state.sent[k].rota || state.sent[k].links)).map((k) => dr.find((x) => x.index === k).label);
-  // a contagem é por nome no envelope: mudam os números de todas as rotas que o dividem com uma das duas
-  const stamps = [pv.from, pv.to].map((k) => dr.find((x) => x.index === k).stamp);
-  const renum = state.result.has_pages ? dr.filter((x) => stamps.includes(x.stamp)).map((x) => x.label) : [];
+  // cada rota conta os seus envelopes: só os das duas mexidas mudam
+  const renum = state.result.has_pages ? dr.filter((x) => x.index === pv.from || x.index === pv.to).map((x) => `Rota ${x.route} (${x.label})`) : [];
   const warn = [
     ...(marked.length ? [`${marked.join(" e ")} já ${marked.length > 1 ? "estão marcados" : "está marcado"} como enviado${marked.length > 1 ? "s" : ""}: a rota muda e a marca será desfeita.`] : []),
-    ...(renum.length ? [`Os números dos envelopes mudam em: ${renum.join(", ")}. Se já imprimiu essas intimações, imprima de novo.`] : []),
+    ...(renum.length ? [`Os números dos envelopes mudam só nestas duas rotas: ${renum.join(" e ")}. Se já imprimiu as intimações delas, imprima de novo.`] : []),
   ];
   $("move-warn").hidden = !warn.length;
   $("move-warn").textContent = warn.join(" ");
@@ -1407,7 +1406,7 @@ function updateSendbar() {
   $("copy-next-fab").disabled = !nx;
   for (const id of ["next-plate", "next-plate-fab"]) {
     const pl = $(id); pl.hidden = !nx;
-    if (nx) { pl.textContent = String(nx.i + 1); pl.style.background = color(nx.i); }
+    if (nx) { pl.textContent = state.result.drivers[nx.i].route; pl.style.background = color(nx.i); }
   }
   syncFab();
 }
@@ -1499,7 +1498,7 @@ function renderLegend(r) {
   state.focusRoute = null;
   $("map-legend").replaceChildren(...r.drivers.map((d, i) => {
     const b = el("button", { type: "button", class: "lg", "aria-pressed": "false" },
-      el("span", { class: "swatch", style: `background:${color(i)}`, "aria-hidden": "true" }, String(i + 1)), el("span", { class: "lg-name" }, d.label));
+      el("span", { class: "swatch", style: `background:${color(i)}`, "aria-hidden": "true" }, d.route), el("span", { class: "lg-name" }, d.label));
     b.addEventListener("click", () => {
       state.focusRoute = state.focusRoute === i ? null : i;
       $("map-legend").querySelectorAll(".lg").forEach((x, k) => x.setAttribute("aria-pressed", String(k === state.focusRoute)));
@@ -1569,7 +1568,7 @@ function drawMap(r) {
       .bindTooltip(`${d.label} · #${s.order}`).addTo(state.map));
     const layers = [line, ...dots];
     if (d.stops[0]) {
-      const pin = L.marker([d.stops[0].lat, d.stops[0].lon], { icon: L.divIcon({ className: "", html: `<div class="num-pin" style="background:${c}">${i + 1}</div>`, iconSize: [28, 22], iconAnchor: [14, 11] }) })
+      const pin = L.marker([d.stops[0].lat, d.stops[0].lon], { icon: L.divIcon({ className: "", html: `<div class="num-pin" style="background:${c}">${d.route}</div>`, iconSize: [28, 22], iconAnchor: [14, 11] }) })
         .bindTooltip(`${d.label}: primeira parada`).addTo(state.map);
       layers.push(pin);
     }
