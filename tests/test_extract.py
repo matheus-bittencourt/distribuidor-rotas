@@ -51,6 +51,14 @@ def test_so_porto_alegre_outra_cidade_vai_para_revisao():
     assert stops[2].status == "pendente"  # "Rua Canoas" é nome de rua, não cidade
     assert other_city("Rua A, 10 - São Leopoldo") == "Sao Leopoldo"
     assert other_city("Rua dos Andradas, 100") is None
+    # "Portão" é cidade, mas portão de prédio não; e "Porto Alegre" escrito no fim vale mais que outro nome no meio
+    for poa in ("Rua dos Andradas, 100, portão 2, Porto Alegre/RS", "Rua dos Andradas, 100, portão 2",
+                "Rua dos Andradas, 100 - Portão B", "Rua dos Andradas, 100, Canoas, Porto Alegre/RS"):
+        assert other_city(poa) is None, poa
+    for fora in ("Rua A, 10, Centro, Portão/RS", "Rua A, 10, Portão", "Rua A, 10, Portão RS"):
+        assert other_city(fora) == "Portao", fora
+    assert other_city("Rua Porto Alegre, 10, Canoas/RS") == "Canoas"
+    assert other_city("Rua A, 10, Porto Alegre, Canoas/RS") == "Canoas"
 
 
 def test_formato_desconhecido_pede_mapeamento_e_lembra():

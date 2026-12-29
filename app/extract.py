@@ -416,7 +416,9 @@ def _llm_lines(lines: list[str], rep: ExtractReport, progress: Progress, provide
 _COMPL = re.compile(r"\b(?:apto?|apartamento|ap|bloco|bl|sala|casa|fundos|cj|conj|loja|andar|torre)\b\.?\s*\w*", re.I)
 _OTHER_CITIES = [c for c in RMPA_CITIES if c != "porto alegre"]
 _OTHER_CITY_RE = re.compile(
-    r"[,/-]\s*(" + "|".join(re.escape(strip_accents(c)) for c in _OTHER_CITIES) + r")\b", re.I
+    r"[,/-]\s*(" + "|".join(re.escape(strip_accents(c)) for c in _OTHER_CITIES)
+    # "portão 2" e "portão azul" são do prédio, não a cidade; e um "Porto Alegre" escrito depois vale mais
+    + r")\b(?<!portao(?=\s+(?!RS\b)\w))(?!.*[,/-]\s*porto alegre\b)", re.I
 )
 
 
