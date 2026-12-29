@@ -185,7 +185,7 @@ async function init() {
   memInit();
   $("move-dialog").addEventListener("close", (e) => {
     const dlg = e.target, mv = dlg._move; dlg._move = null;
-    if (dlg.returnValue === "go" && mv) commitMove(mv.pv, mv.marked);
+    if (dlg.returnValue === "go" && mv) commitMove(mv);
     dlg.returnValue = "";
   });
   // etapa ainda fechada: focável e anunciada como indisponível, mas sem levar a lugar nenhum
@@ -400,7 +400,7 @@ async function upload(files) {
   const fd = new FormData(); files.forEach((f) => fd.append("file", f));
   try {
     const { job_id } = await api("/api/upload", { method: "POST", body: fd });
-    state.job = job_id; state.seedList = true; clearWho(); show("wipe"); setHasJob(true);
+    state.job = job_id; state.seedList = true; clearWho(); kmForget(); show("wipe"); setHasJob(true);
     try { sessionStorage.setItem(JOB_KEY, job_id); } catch {}
     await pollIngest();
   } catch (e) { setStatus("s1status", e.message, "err"); }
@@ -929,9 +929,16 @@ function whoForm(d) {
     }
     const keep = state.sent.map((x) => ({ ...x }));
     renderResult(await fetchResult(), { keepScroll: true });
+    // outra pessoa na rota: quem entrou não recebeu nada, então a rota dela volta para a fila de envio
+    const swapped = crewKey(now.courier) !== crewKey(d.courier), at = state.result.drivers.findIndex((x) => x.index === d.index);
+    const undone = swapped && !!(keep[at]?.rota || keep[at]?.links);
+    if (undone) keep[at] = { rota: false, links: false };
     state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
-    const changed = now.courier !== d.courier && state.result.has_pages;   // sem PDF não há capa nem envelope
-    const note = changed ? `Mudaram só a capa e a folha da rota ${now.route}. Os envelopes continuam valendo.` : "";
+    const unsent = undone ? `A marca de envio da rota ${now.route} foi desfeita${now.courier ? `: envie para ${now.courier}` : ""}.` : "";
+    if (unsent) $("sent-last").textContent = unsent;
+    const cover = swapped && state.result.has_pages    // sem PDF não há capa nem envelope
+      ? `Mudaram só a capa e a folha da rota ${now.route}. Os envelopes continuam valendo.` : "";
+    const note = [cover, unsent].filter(Boolean).join(" ");
     const line = $(id)?.form.querySelector("p.hint");
     if (line && note) { line.textContent = note; line.hidden = false; }
     announce(`${now.courier ? `${now.courier} leva a Rota ${now.route}` : `Rota ${now.route} voltou a ficar sem entregador`}. ${note}`);
@@ -1330,10 +1337,11 @@ function renderResult(r, opts = {}) {
   // espera o layout assentar e a restauração de rolagem do navegador (no recarregamento o painel acabou de aparecer)
   if (!opts.keepScroll) setTimeout(() => $("s3").scrollIntoView({ behavior: "smooth", block: "start" }), 300);
   if (r.manual_moves) $("calc-notes").textContent += ` ${r.manual_moves} parada${r.manual_moves > 1 ? "s" : ""} movida${r.manual_moves > 1 ? "s" : ""} à mão: o equilíbrio pode ter piorado.`;
-  if (typeof kmOnResult === "function") kmOnResult();   // km.js carrega depois de app.js: num job restaurado o resultado pode chegar antes
+  kmOnResult();
 }
 
 // ---- mover uma parada para outro entregador de moto, com o antes e depois dos dois
+const routeTag = (x) => `Rota ${x.route} (${x.label})`;    // duas rotas podem ter o mesmo nome: o código distingue
 const rangeTxt = (arr, f) => !arr.length ? "–" : (Math.min(...arr) === Math.max(...arr) ? f(arr[0]) : `${f(Math.min(...arr))}–${f(Math.max(...arr))}`);
 function moveSelect(d, s) {
   const sel = el("select", { class: "move", "aria-label": `Mover a parada ${s.order} (${s.name}) para outro entregador` },
@@ -1350,30 +1358,31 @@ async function startMove(s, sel) {
   try { pv = await post(`/api/jobs/${state.job}/move`, { stop: s.id, to, preview: true }); }
   catch (e) { $("sent-last").textContent = e.message; announce(e.message); return; }
   const dr = state.result.drivers, eq = (x) => x.mode !== "pe" && !x.group;
+  const tag = (k) => routeTag(dr.find((x) => x.index === k)), from = tag(pv.from), dest = tag(pv.to);
   const after = dr.map((x) => x.index === pv.from ? { ...x, ...pv.after.from } : x.index === pv.to ? { ...x, ...pv.after.to } : x);
   const row = (label, b, a) => el("tr", {}, el("th", {}, label),
     el("td", {}, `${b.deliveries} → ${a.deliveries}`), el("td", {}, `${fmtMin(b.total_min)} → ${fmtMin(a.total_min)}`), el("td", {}, `${Math.round(b.km)} → ${Math.round(a.km)} km`));
-  $("move-lede").textContent = `${pv.deliveries > 1 ? `${pv.deliveries} entregas do mesmo endereço` : "A entrega"} (${addrText(pv)}) sai de ${pv.from_label} e vai para ${pv.to_label}. As duas rotas são reordenadas.`;
+  $("move-lede").textContent = `${pv.deliveries > 1 ? `${pv.deliveries} entregas do mesmo endereço` : "A entrega"} (${addrText(pv)}) sai da ${from} e vai para a ${dest}. As duas rotas são reordenadas.`;
   $("move-table").replaceChildren(
     el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Entregas"), el("th", {}, "Tempo"), el("th", {}, "Km"))),
-    el("tbody", {}, row(pv.from_label, pv.before.from, pv.after.from), row(pv.to_label, pv.before.to, pv.after.to)));
+    el("tbody", {}, row(from, pv.before.from, pv.after.from), row(dest, pv.before.to, pv.after.to)));
   const free = dr.filter(eq), freeAfter = after.filter(eq);
   $("move-balance").textContent = free.some((x) => x.index === pv.from || x.index === pv.to)
     ? `Entre as rotas livres: tempo ${rangeTxt(free.map((x) => x.total_min), fmtMin)} → ${rangeTxt(freeAfter.map((x) => x.total_min), fmtMin)} · entregas ${rangeTxt(free.map((x) => x.deliveries), String)} → ${rangeTxt(freeAfter.map((x) => x.deliveries), String)}.`
     : "Nenhuma das duas é uma rota livre: as faixas de equilíbrio das livres não mudam.";
-  const marked = [pv.from, pv.to].filter((k) => state.sent[k] && (state.sent[k].rota || state.sent[k].links)).map((k) => dr.find((x) => x.index === k).label);
+  const marked = [pv.from, pv.to].filter((k) => state.sent[k] && (state.sent[k].rota || state.sent[k].links)).map(tag);
   // cada rota conta os seus envelopes: só os das duas mexidas mudam
-  const renum = state.result.has_pages ? dr.filter((x) => x.index === pv.from || x.index === pv.to).map((x) => `Rota ${x.route} (${x.label})`) : [];
+  const renum = state.result.has_pages ? dr.filter((x) => x.index === pv.from || x.index === pv.to).map(routeTag) : [];
   const warn = [
-    ...(marked.length ? [`${marked.join(" e ")} já ${marked.length > 1 ? "estão marcados" : "está marcado"} como enviado${marked.length > 1 ? "s" : ""}: a rota muda e a marca será desfeita.`] : []),
+    ...(marked.length ? [`${marked.join(" e ")} já ${marked.length > 1 ? "estão marcadas" : "está marcada"} como enviada${marked.length > 1 ? "s" : ""}: a rota muda e a marca será desfeita.`] : []),
     ...(renum.length ? [`Os números dos envelopes mudam só nestas duas rotas: ${renum.join(" e ")}. Se já imprimiu as intimações delas, imprima de novo.`] : []),
   ];
   $("move-warn").hidden = !warn.length;
   $("move-warn").textContent = warn.join(" ");
-  const dlg = $("move-dialog"); dlg._move = { pv, marked };
+  const dlg = $("move-dialog"); dlg._move = { pv, marked, from, dest };
   dlg.showModal(); $("move-go").focus();
 }
-async function commitMove(pv, marked) {
+async function commitMove({ pv, marked, from, dest }) {
   const keep = state.sent.map((x) => ({ ...x }));
   keep[pv.from] = { rota: false, links: false }; keep[pv.to] = { rota: false, links: false };
   try { await post(`/api/jobs/${state.job}/move`, { stop: pv.stop, to: pv.to, preview: false }); }
@@ -1382,7 +1391,7 @@ async function commitMove(pv, marked) {
   renderResult(r, { keepScroll: true });
   state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
   [pv.from, pv.to].forEach((k) => document.querySelector(`.driver[data-i="${k}"] .dtoggle`)?.click());
-  $("sent-last").textContent = `Parada movida de ${pv.from_label} para ${pv.to_label}. As duas rotas foram reordenadas${marked.length ? " e as marcas de envio delas foram desfeitas" : ""}.`;
+  $("sent-last").textContent = `Parada movida da ${from} para a ${dest}. As duas rotas foram reordenadas${marked.length ? " e as marcas de envio delas foram desfeitas" : ""}.`;
   announce($("sent-last").textContent);
 }
 
@@ -1631,11 +1640,12 @@ async function wipe() {
   await api(`/api/jobs/${state.job}`, { method: "DELETE" }).catch(() => {});
   state.job = null; state.okCount = 0; state.result = null; state.texts = []; state.sent = [];
   try { sessionStorage.removeItem(JOB_KEY); } catch {}
-  clearSent(); clearWho();
+  clearSent(); clearWho(); kmForget();
   state.routes.forEach((o) => o.layers.forEach((l) => l.remove())); state.routes = [];
   resetPanels(); show("wipe", false); setHasJob(false); state.lastDiscard = null; zonesOnIngest(); if (typeof riskOnIngest === "function") riskOnIngest();
   setStatus("s1status", "Pronto: lista, nomes, endereços e rotas foram apagados da memória. O elenco salvo neste navegador não foi tocado.", "ok");
   announce("Dados da sessão apagados");
 }
 
-init().catch((e) => setStatus("s1status", e.message, "err"));
+// zones.js e risk.js vêm depois deste arquivo: o início espera todos os scripts da página.
+document.addEventListener("DOMContentLoaded", () => init().catch((e) => setStatus("s1status", e.message, "err")));

@@ -1,9 +1,16 @@
 "use strict";
 // Relatório de km por entregador (regras em app/kmlog.py): registra o km planejado do dia, salvo no servidor em
 // data/km.json, e mostra o resumo do período escolhido. Só km planejado pelo app, não o rodado de fato.
-const K = { dates: "", seq: 0, registered: null, done: "", today: false };
+const K = { dates: "", seq: 0, today: false };
 // O que o registro guarda de um resultado: outro cálculo, parada movida ou outro nome numa rota mudam a assinatura.
 const kmSig = (r) => JSON.stringify([r?.calculated_at, r?.drivers.map((d) => [d.label, d.unassigned, d.km, d.deliveries, d.count])]);
+// O último registro, preso à lista em que foi feito: {job, date, sig, text}. Sobrevive a um recarregamento da página.
+const KM_REG_KEY = "distribuidor.km.registro.v1";
+function kmRegistered() { try { return JSON.parse(sessionStorage.getItem(KM_REG_KEY)); } catch { return null; } }
+function kmForget() {
+  try { sessionStorage.removeItem(KM_REG_KEY); } catch {}
+  $("km-status").textContent = ""; $("km-status").classList.remove("warnline");
+}
 
 const kmPad = (n) => String(n).padStart(2, "0");
 const kmIso = (d) => `${d.getFullYear()}-${kmPad(d.getMonth() + 1)}-${kmPad(d.getDate())}`;
@@ -101,14 +108,14 @@ async function kmRegister() {
   const btn = $("km-register"), st = $("km-status");
   if (!state.job) { st.textContent = "Calcule as rotas antes de registrar o dia."; return; }
   btn.disabled = true;
-  const sig = kmSig(state.result);
+  const job = state.job, sig = kmSig(state.result);
   try {
-    const r = await post(`/api/jobs/${state.job}/km`, {});
+    const r = await post(`/api/jobs/${job}/km`, {});
     const t = r.saved_at.slice(11, 16), who = `${r.rows} entregador${r.rows === 1 ? "" : "es"}`;
     const text = `Registrado: ${who} em ${r.date.slice(8, 10)}/${r.date.slice(5, 7)} às ${t}.`
       + (r.skipped > 0 ? ` ${r.skipped} rota${r.skipped > 1 ? "s" : ""} sem entregador ficaram de fora.` : "");
     st.textContent = text; st.classList.remove("warnline");
-    K.registered = sig; K.done = text;
+    try { sessionStorage.setItem(KM_REG_KEY, JSON.stringify({ job, date: r.date, sig, text })); } catch {}
     announce(text);
     await kmRefresh();
   } catch (e) {
@@ -117,12 +124,13 @@ async function kmRegister() {
 }
 
 // Chamada por renderResult: o botão vale para o resultado atual. Se o dia foi registrado com outro resultado ou
-// com outro nome numa rota, o aviso pede para registrar de novo. app.js só a chama se km.js já carregou (num job restaurado o resultado pode chegar antes do script); antes de kmInit ela é segura, pois só usa o DOM e K.
+// com outro nome numa rota, o aviso pede para registrar de novo. O registro de outra lista não aparece.
+// Num job restaurado é chamada antes de kmInit, o que é seguro: só usa o DOM, state e sessionStorage.
 function kmOnResult() {
   $("km-register").disabled = false;
-  if (!K.registered) return;
-  const st = $("km-status"), changed = kmSig(state.result) !== K.registered;
-  st.textContent = changed ? "As rotas mudaram depois do registro: registre o dia de novo." : K.done;
+  const reg = kmRegistered(), st = $("km-status");
+  const mine = reg?.job === state.job, changed = mine && kmSig(state.result) !== reg.sig;
+  st.textContent = !mine ? "" : changed ? "As rotas mudaram depois do registro: registre o dia de novo." : reg.text;
   st.classList.toggle("warnline", changed);
 }
 
@@ -134,11 +142,13 @@ function kmInit() {
     if (!day) return;
     try { await api(`/api/km/${encodeURIComponent(day)}`, { method: "DELETE" }); }
     catch (e) { kmMsg(`Não consegui remover o dia ${kmBr(day)} (${e.message}).`, true); return; }
+    if (kmRegistered()?.date === day) kmForget();
     if (await kmRefresh()) { kmMsg(`Dia ${kmBr(day)} removido do relatório.`); announce(`Dia ${kmBr(day)} removido do relatório`); }
   });
   twoStep($("km-forget"), "Confirmar: esquecer o histórico", async () => {
     try { await api("/api/km", { method: "DELETE" }); }
     catch (e) { kmMsg(`Não consegui apagar o histórico (${e.message}).`, true); return; }
+    kmForget();
     if (await kmRefresh()) { kmMsg("Histórico de km apagado."); announce("Histórico de km apagado"); }
   });
   return kmRefresh();
