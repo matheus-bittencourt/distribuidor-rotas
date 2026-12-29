@@ -8,7 +8,8 @@ DISTRIBUIDOR DE ROTAS - uso no pen drive
 2. Envie a lista do dia, informe os entregadores e calcule as rotas.
 
 3. Para encerrar, feche a janela preta. A lista, os nomes e os endereços ficam só na memória
-   e somem quando o app fecha. Nada é gravado no pen drive nem no computador.
+   e somem quando o app fecha, ao clicar em "Apagar dados da sessão" ou depois de
+   10 h sem uso. Nada é gravado no pen drive nem no computador.
 
 ISOLAMENTO
 - Nenhuma conexão sai deste computador enquanto o app está aberto.

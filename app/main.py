@@ -10,6 +10,7 @@ import io
 import re
 import threading
 from collections import Counter
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -43,7 +44,19 @@ def _size_label(n: int) -> str:
     gb = 1024 ** 3
     return f"{n // gb} GB" if n >= gb and n % gb == 0 else f"{n // (1024 * 1024)} MB"
 
-app = FastAPI(title="Distribuidor de rotas (POC)")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Liga a limpeza dos processamentos vencidos enquanto o app está no ar."""
+    stop = threading.Event()
+    threading.Thread(target=jobs.sweep_forever, args=(stop,), name="limpeza-jobs", daemon=True).start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+app = FastAPI(title="Distribuidor de rotas (POC)", lifespan=lifespan)
 
 if SETTINGS.offline:
     netguard.install()   # modo isolado: nenhuma conexão sai deste computador

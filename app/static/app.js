@@ -244,8 +244,8 @@ function guideInit() {
   const local = ["local", "cache", "fake"].includes(state.cfg.geocoder);
   const ttl = `${Math.round(state.cfg.job_ttl_minutes / 60)} h`;
   $("guide-privacy").textContent = state.cfg.offline
-    ? `Modo isolado: a lista fica só na memória deste computador e some ao fechar o app (ou depois de ${ttl}). Nenhuma conexão sai daqui; a única exceção é a busca de atualização do mapa, feita ao abrir e antes de qualquer lista.`
-    : `A lista fica só na memória deste computador e some ao apagar os dados ou depois de ${ttl}. ${local ? "Os endereços são localizados aqui mesmo, sem internet." : "Neste modo, os endereços (sem nomes) são consultados no OpenStreetMap pela internet; para não enviar nada, use o executável do pen drive."}`;
+    ? `Modo isolado: a lista fica só na memória deste computador e some ao fechar o app (ou depois de ${ttl} sem uso). Nenhuma conexão sai daqui; a única exceção é a busca de atualização do mapa, feita ao abrir e antes de qualquer lista.`
+    : `A lista fica só na memória deste computador e some ao apagar os dados ou depois de ${ttl} sem uso. ${local ? "Os endereços são localizados aqui mesmo, sem internet." : "Neste modo, os endereços (sem nomes) são consultados no OpenStreetMap pela internet; para não enviar nada, use o executável do pen drive."}`;
   $("guide-sample").addEventListener("click", () => {
     const url = URL.createObjectURL(new Blob(["﻿" + SAMPLE_CSV], { type: "text/csv;charset=utf-8" }));
     const a = el("a", { href: url, download: "modelo-entregas.csv" }); document.body.append(a); a.click(); a.remove();
@@ -344,7 +344,7 @@ async function downloadMap() {
   }
 }
 
-// Recarregar a página não perde o resultado: o servidor guarda o processamento por até 2 h.
+// Recarregar a página não perde o resultado: o servidor guarda o processamento até 10 h sem uso.
 async function restore(id) {
   try {
     const j = await api(`/api/jobs/${id}`);

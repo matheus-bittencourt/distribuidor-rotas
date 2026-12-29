@@ -1,9 +1,12 @@
 """Estado em memória de cada processamento. Nada de nomes/endereços vai para disco.
 
-Cada job expira após JOB_TTL_MINUTES (e pode ser apagado na hora via DELETE).
+Cada job expira depois de JOB_TTL_MINUTES sem uso (e pode ser apagado na hora via DELETE). Uso é um pedido
+da tela sobre ele (`get`); leitura e cálculo em andamento não expiram, e o prazo conta a partir do fim deles.
 """
 from __future__ import annotations
 
+import gc
+import logging
 import threading
 import time
 import uuid
@@ -12,11 +15,13 @@ from dataclasses import dataclass, field
 from .config import SETTINGS
 from .models import ExtractReport, Stop
 
+BUSY = {"lendo", "geocodificando", "calculando"}   # estados com trabalho em andamento
+
 
 @dataclass
 class Job:
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
-    created: float = field(default_factory=time.time)
+    touched: float = field(default_factory=time.time)   # último uso: é dele que conta a expiração
     state: str = "lendo"          # lendo | mapear | geocodificando | revisao | calculando | pronto | erro
     # Arquivos ainda não lidos, (posição, nome, bytes): o primeiro fica aqui enquanto espera o mapeamento de colunas.
     queue: list[tuple[int, str, bytes]] = field(default_factory=list)
@@ -44,6 +49,13 @@ class Job:
     pending_move: dict | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
+    def __setattr__(self, name: str, value) -> None:
+        # Ao terminar um trabalho demorado o prazo recomeça. Antes de trocar o estado, para a limpeza nunca
+        # ver o job já parado e ainda com o último uso antigo.
+        if name == "state" and value not in BUSY and getattr(self, "state", None) in BUSY:
+            super().__setattr__("touched", time.time())
+        super().__setattr__(name, value)
+
 
 _JOBS: dict[str, Job] = {}
 _LOCK = threading.Lock()
@@ -51,8 +63,26 @@ _LOCK = threading.Lock()
 
 def _purge() -> None:
     cutoff = time.time() - SETTINGS.job_ttl_minutes * 60
-    for jid in [j for j, job in _JOBS.items() if job.created < cutoff]:
+    expired = [j for j, job in _JOBS.items() if job.state not in BUSY and job.touched < cutoff]
+    for jid in expired:
         _JOBS.pop(jid, None)
+    if expired:
+        gc.collect()   # o job aponta para si mesmo (`mover`): sem isto os dados demoram a sair da memória
+
+
+def purge() -> None:
+    """Tira da memória os processamentos vencidos."""
+    with _LOCK:
+        _purge()
+
+
+def sweep_forever(stop: threading.Event, every: float = 300) -> None:
+    """Limpeza periódica: sem ela, os dados vencidos só sairiam da memória no próximo acesso."""
+    while not stop.wait(every):
+        try:
+            purge()
+        except Exception:     # uma passada com erro não pode acabar com as próximas
+            logging.getLogger(__name__).exception("falha na limpeza dos processamentos vencidos")
 
 
 def create() -> Job:
@@ -65,8 +95,11 @@ def create() -> Job:
 
 def get(job_id: str) -> Job | None:
     with _LOCK:
-        _purge()
-        return _JOBS.get(job_id)
+        _purge()                  # antes de renovar: o pedido não ressuscita um job vencido
+        job = _JOBS.get(job_id)
+        if job:
+            job.touched = time.time()
+        return job
 
 
 def count() -> int:

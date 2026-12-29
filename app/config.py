@@ -93,7 +93,7 @@ class Settings:
     zone_weight_max: float = 0.15                       # teto fixo (ver solver.MAX_ZONE_WEIGHT)
     default_city: str = os.environ.get("DEFAULT_CITY", "Porto Alegre")
     # Retenção: o job (com nomes/endereços) some da memória depois disso
-    job_ttl_minutes: int = _i("JOB_TTL_MINUTES", 120)
+    job_ttl_minutes: int = _i("JOB_TTL_MINUTES", 600)  # sem uso
 
 
 SETTINGS = Settings()
