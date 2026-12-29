@@ -704,8 +704,14 @@ function parseDrivers() {
     return { label: name, start: crewStart(name, start), phone };
   });
 }
-// Telefones por nome, lidos da lista atual (vale também para um resultado restaurado).
-const phoneByLabel = () => Object.fromEntries([...Object.values(loadWho()).map((w) => [w.name, w.phone]), ...parseDrivers().map((d) => [d.label, d.phone])].filter(([, p]) => p).map(([l, p]) => [l, phoneOf(p) || p]));
+// Telefones por nome: os da lista atual e, por cima, os digitados em "Quem leva?" (valem também para um resultado
+// restaurado). O digitado vale até a lista mudar o telefone daquele nome.
+const listPhones = () => Object.fromEntries(parseDrivers().filter((d) => d.phone).map((d) => [d.label, d.phone]));
+function phoneByLabel() {
+  const list = listPhones(), out = { ...list };
+  for (const [name, t] of Object.entries(loadPhones())) if ((list[name] || "") === t.over) out[name] = phoneOf(t.phone);
+  return out;
+}
 const waUrl = (phone, text) => `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
 // Tolerância por entrega, em minutos inteiros (0 a 30).
 const defaultToleranceMin = () => Math.round((state.cfg.delivery_tolerance_seconds ?? 60) / 60);
@@ -858,7 +864,7 @@ async function solve() {
       depot: { address: $("depot").value.trim() }, drivers: drivers.map(({ label, start }) => ({ label, start })), balance: parseFloat($("balance").value),
       balance_by: $("balance-by").value, zone_weight: parseFloat($("zone").value),
       tolerance_seconds: toleranceMin() * 60, km_tolerance: kmTolerance(), traffic: parseFloat($("traffic").value) || 1,
-      pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: zStartPayload(Z.centro) },
+      pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: zStartPayload(Z.centro), name: Z.centro.name.trim() },
       zones: zonesPayload(), require_drivers: Z.use && Z.require, parity: Z.use && Z.parity, side_rules: Z.rules,
     });
     try {   // lembra com qual predefinição este cálculo foi feito (para o veredito e para um recarregamento)
@@ -876,11 +882,15 @@ async function solve() {
   }
 }
 
-// ---- "Quem leva?": o nome vai ao servidor; o telefone fica só no navegador. Vale também ao recalcular a mesma lista.
+// ---- "Quem leva?": o nome vai ao servidor; o telefone fica só no navegador, guardado pelo nome de quem o tem.
+// Nas rotas criadas sem entregador, o nome volta a valer ao recalcular a mesma lista.
 const WHO_KEY = "distribuidor.quem.v1";
+const PHONES_KEY = "distribuidor.quem.telefones.v1";
+function loadPhones() { try { return JSON.parse(sessionStorage.getItem(PHONES_KEY)) || {}; } catch { return {}; } }
+function savePhones(p) { try { sessionStorage.setItem(PHONES_KEY, JSON.stringify(p)); } catch {} }
 function loadWho() { try { return JSON.parse(sessionStorage.getItem(WHO_KEY)) || {}; } catch { return {}; } }
 function saveWho(w) { try { sessionStorage.setItem(WHO_KEY, JSON.stringify(w)); } catch {} }
-function clearWho() { try { sessionStorage.removeItem(WHO_KEY); } catch {} }
+function clearWho() { try { sessionStorage.removeItem(WHO_KEY); sessionStorage.removeItem(PHONES_KEY); } catch {} }
 const routeName = (d) => d.route_name || d.label;
 async function fetchResult() {
   let r = await api(`/api/jobs/${state.job}/result`);
@@ -890,24 +900,41 @@ async function fetchResult() {
   return r;
 }
 function whoForm(d) {
-  const saved = loadWho()[routeName(d)], id = `who-${d.index}`;
+  const id = `who-${d.index}`, shown = (d.courier && state.phones?.[d.label]) || "";   // o telefone é o do nome no campo
   const input = el("input", { id, type: "text", maxlength: "80", placeholder: "Nome; telefone (opcional)", autocomplete: "off" });
-  input.value = d.unassigned ? "" : [d.label, saved?.phone].filter(Boolean).join("; ");
+  input.value = [d.courier, shown].filter(Boolean).join("; ");
   const err = el("span", { class: "err", role: "alert", hidden: "" });
-  const form = el("form", { class: "whoform" }, el("label", { for: id }, "Quem leva?"), input, el("button", { type: "submit", class: "ghost" }, "Definir"), err);
+  const done = el("p", { class: "hint", hidden: "" });
+  const form = el("form", { class: "whoform" }, el("label", { for: id }, "Quem leva?"), input, el("button", { type: "submit", class: "ghost" }, "Definir"), err, done,
+    // o trajeto não é recalculado: se saía da casa de quem estava na lista, continua saindo de lá
+    ...(d.own_start && d.route_name && crewKey(d.label) !== crewKey(d.route_name) ? [el("p", { class: "hint" }, `O trajeto continua partindo da casa de ${d.route_name}.`)] : []));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const [name, ...rest] = input.value.split(";").map((s) => s.trim());
-    const phone = rest.find((p) => phoneOf(p)) || "";
-    try { await post(`/api/jobs/${state.job}/quem`, { driver: d.index, name }); }
+    const [first, ...rest] = input.value.split(";").map((s) => s.trim());
+    const name = first.split(/\s+/).join(" "), phone = rest.find((p) => phoneOf(p)) || "";   // o nome como o servidor grava
+    let now;
+    try { now = await post(`/api/jobs/${state.job}/quem`, { driver: d.index, name }); }
     catch (x) { err.textContent = x.message; err.hidden = false; return; }
-    const who = loadWho();
-    if (name) who[routeName(d)] = { name, phone }; else delete who[routeName(d)];
-    saveWho(who);
+    if (d.assignable) {
+      const who = loadWho();
+      if (name) who[routeName(d)] = { name }; else delete who[routeName(d)];
+      saveWho(who);
+    }
+    // só o telefone digitado agora: o que veio preenchido é de quem estava antes e não passa para o nome novo
+    if (name && phoneOf(phone) !== phoneOf(shown)) {
+      const typed = loadPhones(), list = listPhones()[name] || "";
+      if (phone && phoneOf(phone) !== list) typed[name] = { phone, over: list };
+      else if (phone || crewKey(name) === crewKey(d.courier)) delete typed[name];   // apagado de propósito, ou o da lista
+      savePhones(typed);
+    }
     const keep = state.sent.map((x) => ({ ...x }));
     renderResult(await fetchResult(), { keepScroll: true });
     state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
-    announce(name ? `${name} leva a rota ${routeName(d)}` : `Rota ${routeName(d)} voltou a ficar sem entregador`);
+    const changed = now.courier !== d.courier && state.result.has_pages;   // sem PDF não há capa nem envelope
+    const note = changed ? `Mudaram só a capa e a folha da rota ${now.route}. Os envelopes continuam valendo.` : "";
+    const line = $(id)?.form.querySelector("p.hint");
+    if (line && note) { line.textContent = note; line.hidden = false; }
+    announce(`${now.courier ? `${now.courier} leva a Rota ${now.route}` : `Rota ${now.route} voltou a ficar sem entregador`}. ${note}`);
     $(id)?.focus({ preventScroll: true });
   });
   return form;
@@ -1287,7 +1314,7 @@ function renderResult(r, opts = {}) {
       el("div", { class: "bar" + (outsideDriver(d) ? " hatch" : ""), role: "img", "aria-label": `${d.label}: ${CRIT[by]} em relação à maior rota livre, ${Math.round((metric(d) / maxM) * 100)}%${outsideDriver(d) ? " (fora do equilíbrio das livres)" : ""}`, style: `--bar:${color(i)}` }, el("i", { style: `width:${Math.min(100, (metric(d) / maxM) * 100)}%` })),
       el("div", { class: "dact" }, copyRoute, copyLinks, more),
     );
-    const row = el("article", { class: "driver" + (outsideDriver(d) ? " outside" : ""), "data-i": String(i), style: `--d:${i}` }, head, ...(d.assignable ? [whoForm(d)] : []), body);
+    const row = el("article", { class: "driver" + (outsideDriver(d) ? " outside" : ""), "data-i": String(i), style: `--d:${i}` }, head, whoForm(d), body);
     head.addEventListener("mouseenter", () => highlight(i)); head.addEventListener("mouseleave", () => highlight(null));
     head.addEventListener("focusin", () => highlight(i)); head.addEventListener("focusout", () => highlight(null));
     box.append(row);

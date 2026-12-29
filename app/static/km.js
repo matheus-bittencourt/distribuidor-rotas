@@ -1,7 +1,9 @@
 "use strict";
 // Relatório de km por entregador (regras em app/kmlog.py): registra o km planejado do dia, salvo no servidor em
 // data/km.json, e mostra o resumo do período escolhido. Só km planejado pelo app, não o rodado de fato.
-const K = { dates: "", seq: 0, registered: null, today: false };
+const K = { dates: "", seq: 0, registered: null, done: "", today: false };
+// O que o registro guarda de um resultado: outro cálculo, parada movida ou outro nome numa rota mudam a assinatura.
+const kmSig = (r) => JSON.stringify([r?.calculated_at, r?.drivers.map((d) => [d.label, d.unassigned, d.km, d.deliveries, d.count])]);
 
 const kmPad = (n) => String(n).padStart(2, "0");
 const kmIso = (d) => `${d.getFullYear()}-${kmPad(d.getMonth() + 1)}-${kmPad(d.getDate())}`;
@@ -99,13 +101,14 @@ async function kmRegister() {
   const btn = $("km-register"), st = $("km-status");
   if (!state.job) { st.textContent = "Calcule as rotas antes de registrar o dia."; return; }
   btn.disabled = true;
+  const sig = kmSig(state.result);
   try {
     const r = await post(`/api/jobs/${state.job}/km`, {});
     const t = r.saved_at.slice(11, 16), who = `${r.rows} entregador${r.rows === 1 ? "" : "es"}`;
     const text = `Registrado: ${who} em ${r.date.slice(8, 10)}/${r.date.slice(5, 7)} às ${t}.`
       + (r.skipped > 0 ? ` ${r.skipped} rota${r.skipped > 1 ? "s" : ""} sem entregador ficaram de fora.` : "");
     st.textContent = text; st.classList.remove("warnline");
-    K.registered = state.result;
+    K.registered = sig; K.done = text;
     announce(text);
     await kmRefresh();
   } catch (e) {
@@ -113,13 +116,14 @@ async function kmRegister() {
   } finally { btn.disabled = false; }
 }
 
-// Chamada por renderResult: o botão vale para o resultado atual. O aviso de "Registrado" é de um resultado
-// antigo quando as rotas mudaram (recálculo, parada movida), então sai. app.js só a chama se km.js já carregou (num job restaurado o resultado pode chegar antes do script); antes de kmInit ela é segura, pois só usa o DOM e K.
+// Chamada por renderResult: o botão vale para o resultado atual. Se o dia foi registrado com outro resultado ou
+// com outro nome numa rota, o aviso pede para registrar de novo. app.js só a chama se km.js já carregou (num job restaurado o resultado pode chegar antes do script); antes de kmInit ela é segura, pois só usa o DOM e K.
 function kmOnResult() {
   $("km-register").disabled = false;
-  if (K.registered && state.result !== K.registered) {
-    K.registered = null; $("km-status").textContent = "";
-  }
+  if (!K.registered) return;
+  const st = $("km-status"), changed = kmSig(state.result) !== K.registered;
+  st.textContent = changed ? "As rotas mudaram depois do registro: registre o dia de novo." : K.done;
+  st.classList.toggle("warnline", changed);
 }
 
 function kmInit() {

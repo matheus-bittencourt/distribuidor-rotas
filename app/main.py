@@ -102,6 +102,7 @@ class DriverIn(BaseModel):
 class PedestrianIn(BaseModel):
     enabled: bool = True              # entregas da zona do Centro vão todas para um entregador a pé
     start: PointIn = PointIn()        # vazio = ponto padrão dentro da zona (Praça da Alfândega)
+    name: str = Field("", max_length=60)
 
 
 class ZoneIn(BaseModel):
@@ -148,7 +149,7 @@ class MoveIn(BaseModel):
 
 class WhoIn(BaseModel):
     driver: int                                   # posição da rota
-    name: str = Field("", max_length=60)          # "" = volta a ficar sem entregador
+    name: str = Field("", max_length=60)          # "" = volta ao nome da lista ou a "sem entregador"
 
 
 class StopPatch(BaseModel):
@@ -1047,8 +1048,10 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         walker = None
         if wres is not None:
             idxs = [int(walk_idx[j]) for j in wres.routes[0]]
-            walker = make_driver(len(crew), pedestrian.LABEL, walk_start, walk_addr, idxs,
+            walker_name = " ".join(req.pedestrian.name.split())
+            walker = make_driver(len(crew), walker_name or pedestrian.LABEL, walk_start, walk_addr, idxs,
                                  wres.leg_seconds[0], wres.leg_meters[0], walk_start, walk_addr, "pe")
+            walker["courier"] = walker_name
 
         # Trajeto por ruas para o mapa (OSRM ou malha offline; na estimativa, linhas retas entre as paradas).
         def route_pts(d):
@@ -1174,9 +1177,8 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                     nd = make_driver(i, d["label"], start, d["start"]["address"], order, legs, meters, depot,
                                      req.depot.address or "", "moto")
                     nd["group"], nd["path"] = d["group"], None
-                    nd["courier"], nd["unassigned"] = d["courier"], d["unassigned"]     # "Quem leva?" já respondido continua
-                    if "route_name" in d:
-                        nd["route_name"] = d["route_name"]
+                    # "Quem leva?" já respondido continua, com o nome de antes guardado para voltar
+                    nd.update({k: d[k] for k in ("route", "courier", "unassigned", "route_name", "listed_courier") if k in d})
                     if method["v"] in ("osrm", "ruas") and nd["stops"]:
                         try:
                             nd["path"] = (osrm_paths([route_pts(nd)]) if method["v"] == "osrm"
@@ -1356,7 +1358,7 @@ def km_clear():
 
 @app.post("/api/jobs/{job_id}/quem")
 def set_courier(job_id: str, body: WhoIn):
-    """"Quem leva?": dá nome a uma rota calculada sem entregador, sem recalcular. O envelope não muda: leva o código da rota."""
+    """"Quem leva?": troca o nome de qualquer rota calculada, sem recalcular. O envelope não muda: leva o código da rota."""
     job = _job(job_id)
     found = job.result
     if job.state != "pronto" or found is None:
@@ -1365,11 +1367,11 @@ def set_courier(job_id: str, body: WhoIn):
         d = next((d for d in found["drivers"] if d["index"] == body.driver), None)
         if d is None:
             raise HTTPException(404, "Rota não encontrada.")
-        if not d.get("assignable"):
-            raise HTTPException(400, "Esta rota já tem entregador definido na lista.")
         name = " ".join(body.name.split())
-        d.setdefault("route_name", d["label"])
-        d["label"], d["courier"], d["unassigned"] = name or d["route_name"], name, not name
+        d.setdefault("route_name", d["label"])          # o rótulo e o nome do cálculo, para onde o "" volta
+        d.setdefault("listed_courier", d["courier"])
+        d["label"], d["courier"] = name or d["route_name"], name or d["listed_courier"]
+        d["unassigned"] = d["assignable"] and not name    # só a rota criada sem entregador volta a ficar sem um
         job.pending_move = None       # uma prévia de mudança guardada ainda teria o nome antigo
     return d
 

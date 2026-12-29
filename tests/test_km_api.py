@@ -37,6 +37,15 @@ def test_registrar_o_dia_guarda_uma_linha_por_entregador_e_substitui_no_mesmo_di
     assert len(kmlog.load().days) == 1
 
 
+def test_registrar_usa_o_nome_de_quem_leva():
+    jid = _calculado([{"label": "Ana"}, {"label": "Bruno"}])
+    assert client.post(f"/api/jobs/{jid}/quem", json={"driver": 0, "name": "Bruno"}).status_code == 200
+    r = client.post(f"/api/jobs/{jid}/km", json={"date": "2026-12-01"})
+    assert r.json()["rows"] == 2 and [x.name for x in kmlog.load().days[0].rows] == ["Bruno", "Bruno"]
+    g = client.get("/api/km").json()["drivers"]      # as duas rotas somam na mesma pessoa, num dia só
+    assert [(d["name"], d["days"], d["deliveries"]) for d in g] == [("Bruno", 1, 4)]
+
+
 def test_registrar_sem_calculo_pronto_da_409_e_data_invalida_da_422():
     jid = _send(("a.csv", _csv("Rua dos Andradas, 100;Ana;A1"), "text/csv"))
     _wait(jid)

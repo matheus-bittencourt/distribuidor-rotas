@@ -266,3 +266,62 @@ def test_carimbo_na_pagina_certa_depois_de_um_verso_em_branco(monkeypatch):
     assert ["ROTA A  1/2" in t for t in paginas] == [False, False, True, False, False, False]
     assert ["ROTA A  2/2" in t for t in paginas] == [False, False, False, False, False, True]
     assert "DEVEDOR" in paginas[4]
+
+
+# ------------------------------------------------------------------ "Quem leva?" em todas as rotas
+
+def _quem(jid, driver, name):
+    r = client.post(f"/api/jobs/{jid}/quem", json={"driver": driver, "name": name})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _seqs(d):
+    return [x["seq"] for r in d["stops"] for x in r["deliveries"]]
+
+
+def test_trocar_quem_leva_muda_nome_e_capa_mas_nao_o_envelope(monkeypatch):
+    jid = _job_pdf(monkeypatch)
+    antes = _solve(jid, [], drivers=[{"label": "Ana"}])["drivers"][0]
+    impresso = _textos_do_pdf(jid)
+    d = _quem(jid, 0, "Bruno")
+    assert (d["label"], d["courier"], d["route"]) == ("Bruno", "Bruno", antes["route"])
+    depois = _textos_do_pdf(jid)
+    assert _seqs(d) == _seqs(antes) and "Bruno" in depois[0] and "Ana" not in depois[0]
+    assert depois[1:] == impresso[1:]      # os envelopes são os mesmos
+    d = _quem(jid, 0, "")
+    assert (d["label"], d["courier"], d["unassigned"]) == ("Ana", "Ana", False)
+    assert "Ana" in _textos_do_pdf(jid)[0]
+
+
+def test_troca_de_quem_leva_sobrevive_a_mover_e_pode_repetir_o_nome(monkeypatch):
+    jid, res = _duas_rotas(monkeypatch)
+    _quem(jid, 0, "Bia")                    # duas rotas com a mesma pessoa
+    parada = res["drivers"][1]["stops"][0]["id"]
+    r = client.post(f"/api/jobs/{jid}/move", json={"stop": parada, "to": 0, "preview": False})
+    assert r.status_code == 200, r.text
+    a, b = client.get(f"/api/jobs/{jid}/result").json()["drivers"]
+    assert [(d["route"], d["label"], d["courier"], d["unassigned"]) for d in (a, b)] == [
+        ("A", "Bia", "Bia", False), ("B", "Bia", "Bia", False)]
+    assert a["route_name"] == "Ana"
+    d = _quem(jid, 0, "")                   # depois de mover, o nome da lista continua guardado
+    assert (d["label"], d["courier"]) == ("Ana", "Ana")
+
+
+@pytest.mark.parametrize("nome", ["  Duda   Lima ", ""])
+def test_entregador_a_pe_com_e_sem_nome_no_resultado_na_capa_e_no_km(monkeypatch, nome):
+    jid = _job_pdf(monkeypatch)
+    for s, (la, lo) in zip(main._job(jid).stops, INSIDE):
+        s.lat, s.lon = la, lo
+    res = _solve_com_pe(jid, drivers=[], pedestrian={"name": nome})
+    d = res["drivers"][0]
+    courier = "Duda Lima" if nome else ""
+    label = courier or "A pé (Centro)"
+    assert (d["mode"], d["label"], d["courier"], d["unassigned"]) == ("pe", label, courier, False)
+    capa = _capas(_textos_do_pdf(jid))[0]
+    assert (courier if nome else "Quem leva: ____") in capa and "Centro (a pé)" in capa
+    assert [r.name for r in main._km_rows(res)[0]] == [label]
+    d = _quem(jid, d["index"], "Caio")
+    assert (d["label"], d["courier"]) == ("Caio", "Caio")
+    d = _quem(jid, d["index"], "")          # volta ao nome do campo ou, sem ele, a "sem nome", sem sair do km
+    assert (d["label"], d["courier"], d["unassigned"]) == (label, courier, False)

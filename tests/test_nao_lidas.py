@@ -529,7 +529,7 @@ def _recalcula_depois_da_primeira_leitura(jid):
     ("GET", "export.csv", None, 200),
     ("GET", "result", None, 200),
     ("POST", "km", {}, 200),
-    ("POST", "quem", {"driver": 0, "name": "Ana"}, 400),      # a rota já tem entregador na lista
+    ("POST", "quem", {"driver": 0, "name": "Ana"}, 200),
     ("POST", "move", {"stop": 0, "to": 1}, 409),
 ])
 def test_recalculo_no_meio_do_pedido_nao_da_erro_interno(monkeypatch, tmp_path, metodo, rota, corpo, esperado):

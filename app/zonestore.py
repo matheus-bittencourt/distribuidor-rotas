@@ -1,7 +1,8 @@
 """Zonas desenhadas, salvas em data/zonas.json (ao lado do executável, então acompanham o pen drive).
 
 Guarda contorno, nome, forma de atendimento, os nomes dos entregadores e o ponto de partida que o operador escolheu
-de cada zona (que pode ser um endereço da lista do dia). Nenhum nome de cliente ou código vai para este arquivo.
+de cada zona (que pode ser um endereço da lista do dia). Guarda também o nome do entregador a pé do Centro.
+Nenhum nome de cliente ou código vai para este arquivo.
 """
 from __future__ import annotations
 
@@ -38,6 +39,10 @@ class SavedStart(BaseModel):
     start_lon: float | None = Field(None, ge=-180, le=180)
 
 
+class SavedCentro(SavedStart):
+    name: str = Field("", max_length=60)      # nome do entregador a pé (opcional)
+
+
 class SideRule(BaseModel):
     """Troca feita na conferência: este lado desta rua, nesta divisa, vai para `to` ("" = fora das zonas)."""
     key: str = Field(max_length=200)
@@ -48,7 +53,7 @@ class SideRule(BaseModel):
 
 class SavedZones(BaseModel):
     zones: list[SavedZone] = Field(default_factory=list, max_length=MAX_ZONES)
-    centro: SavedStart = Field(default_factory=SavedStart)             # partida da rota a pé do Centro
+    centro: SavedCentro = Field(default_factory=SavedCentro)           # partida e nome da rota a pé do Centro
     require: bool = False                                               # exigir entregador em todas as zonas
     parity: bool = False                                                # separar lados par e ímpar nas divisas
     rules: list[SideRule] = Field(default_factory=list, max_length=2000)
