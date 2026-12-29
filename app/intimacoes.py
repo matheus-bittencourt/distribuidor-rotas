@@ -170,8 +170,8 @@ def _read(text: str) -> tuple[str, list[str]] | None:
 
 
 def split(pages: list[str], images: Collection[int] = ()) -> Split:
-    """Dá dono a cada página. `images`: índices das páginas sem texto que têm imagem (folha digitalizada),
-    que por isso não contam como em branco."""
+    """Dá dono a cada página. `images`: índices das páginas sem texto que têm imagem ou desenho (folha
+    digitalizada, por exemplo), que por isso não contam como em branco."""
     notices, unread, blank = _group(pages, images)
     entries: list[RawEntry] = []
     for notice in notices:

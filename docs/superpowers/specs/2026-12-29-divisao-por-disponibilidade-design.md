@@ -171,7 +171,7 @@ Testado em 2026-12-29 com textos fictícios: se o rótulo do devedor muda em uma
 páginas dela saem com a anterior. Sem endereço, vira só uma frase no relatório. Páginas a partir da 5ª somem.
 
 - **Garantia:** toda página do PDF fica em exatamente um destes grupos: intimação lida, intimação não lida, repetida ou
-  em branco (sem texto e sem imagem).
+  em branco (sem texto, imagem ou desenho; a que não puder ser verificada não conta como em branco).
 - **De quem é cada página:**
   1. a página com o rótulo do devedor começa uma intimação;
   2. a página seguinte é dela, salvo se tiver outro código AB…BR ou outro rótulo de devedor;

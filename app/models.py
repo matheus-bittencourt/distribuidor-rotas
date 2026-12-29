@@ -66,5 +66,5 @@ class ExtractReport:
     dropped_columns: list[str] = field(default_factory=list)
     skipped_lines: int = 0
     duplicates: int = 0                   # linhas com código de rastreio repetido dentro do arquivo
-    blank_pages: int = 0                  # páginas do PDF sem texto e sem imagem
+    blank_pages: int = 0                  # páginas do PDF sem texto, imagem ou desenho
     notes: list[str] = field(default_factory=list)

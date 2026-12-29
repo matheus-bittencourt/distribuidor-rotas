@@ -20,7 +20,7 @@ from typing import Callable
 
 import httpx
 
-from . import intimacoes, templates
+from . import intimacoes, pageink, templates
 from .config import RMPA_CITIES, SETTINGS
 from .models import ExtractReport, RawEntry, Stop
 from .sanitize import clean_value, is_sensitive_header, mask_text, norm_header, strip_accents
@@ -104,8 +104,9 @@ def _read_pdf_pages(data: bytes) -> list[str]:
 
 
 def _image_pages(data: bytes, candidates: list[int]) -> set[int]:
-    """Quais das páginas indicadas têm imagem. Página que não puder ser examinada conta como tendo: melhor
-    mandar uma folha a mais para a revisão do que perder uma intimação digitalizada."""
+    """Quais das páginas indicadas (sem texto) têm imagem ou desenho. Só é em branco a que comprovadamente não
+    mostra nada: a que não puder ser examinada conta como tendo, porque é melhor mandar uma folha a mais para a
+    revisão do que perder uma intimação digitalizada."""
     from pypdf import PdfReader
 
     try:
@@ -115,11 +116,18 @@ def _image_pages(data: bytes, candidates: list[int]) -> set[int]:
     found: set[int] = set()
     for i in candidates:
         try:
-            if reader.pages[i].images.keys():
+            page = reader.pages[i]
+            if page.images.keys() or pageink.boxes(page) != []:     # None: não deu para verificar
                 found.add(i)
         except Exception:
             found.add(i)
     return found
+
+
+def _blank_note(blank: list[int]) -> str:
+    """Quais páginas foram tidas como em branco, para o operador conferir (as 30 primeiras)."""
+    shown = ", ".join(str(p + 1) for p in blank[:30]) + ("…" if len(blank) > 30 else "")
+    return f"{len(blank)} página{'s' if len(blank) > 1 else ''} em branco (p. {shown})."
 
 
 def _pdf_lines(pages: list[str]) -> list[str]:
@@ -489,6 +497,8 @@ def extract(filename: str, data: bytes, progress: Progress = lambda _m: None,
             entries = found.entries
             rep.method, rep.rows_read = "intimação de protesto", len(entries) + len(found.unread)
             rep.blank_pages = len(found.blank)
+            if found.blank:
+                rep.notes.append(_blank_note(found.blank))
             rep.notes.append("PDF de intimações reconhecido: lidos só nome, endereço e protocolo; CPF/CNPJ e valores foram descartados.")
             if not entries and not found.unread:
                 raise ValueError("Nenhum endereço foi encontrado no arquivo.")

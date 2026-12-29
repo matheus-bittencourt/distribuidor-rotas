@@ -370,3 +370,67 @@ def test_restaurar_sem_descarte_manda_para_a_revisao(monkeypatch):
     jid = _enviar(monkeypatch, PAGES)
     volta = _patch(jid, 0, restore=True)
     assert (volta["status"], volta["reason"]) == ("revisar", "restaurada: corrija o endereço ou use coordenadas")
+
+
+# ------------------------------------------------------------------ páginas em branco
+
+BARRAS = b"0 g 100 100 2 60 re f 104 100 4 60 re f"
+
+
+def _pdf_desenhado(contents, resources=None):
+    """Uma página por conteúdo (b"" = vazia de verdade)."""
+    w = PdfWriter()
+    for data in contents:
+        p = w.add_blank_page(width=600, height=800)
+        if data:
+            s = DecodedStreamObject()
+            s.set_data(data)
+            p[NameObject("/Contents")] = w._add_object(s)
+        if resources is not None:
+            p[NameObject("/Resources")] = resources
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+def _ler(monkeypatch, data, texts):
+    monkeypatch.setattr(ex, "_read_pdf_pages", lambda _d: texts)
+    return ex.extract("int.pdf", data, force_llm=False)
+
+
+def test_pagina_so_com_desenho_nao_e_em_branco(monkeypatch):
+    texts = [PAGES[0], "", *PAGES[2:4], ""]
+    stops, rep = _ler(monkeypatch, _pdf_desenhado([BARRAS] * 5), texts)
+    assert [(s.pages, s.unread) for s in stops] == [([0, 1], False), ([2, 3], False), ([4], True)]
+    assert rep.blank_pages == 0 and not any("em branco" in n for n in rep.notes)
+
+
+def test_pagina_com_objeto_quebrado_nao_e_em_branco(monkeypatch):
+    quebrado = DictionaryObject({NameObject("/XObject"): DictionaryObject({NameObject("/X0"): NumberObject(7)})})
+    stops, rep = _ler(monkeypatch, _pdf_desenhado([b"/X0 Do"] * 3, quebrado), [*PAGES[:2], ""])
+    assert rep.blank_pages == 0 and [s.pages for s in stops if s.unread] == [[2]]
+
+
+def test_so_as_paginas_sem_texto_sao_examinadas(monkeypatch):
+    vistas = []
+    monkeypatch.setattr(ex.pageink, "boxes", lambda page: vistas.append(page.page_number) or [])
+    _ler(monkeypatch, _pdf_desenhado([b""] * 5), [*PAGES[:2], "", *PAGES[2:4]])
+    assert vistas == [2]
+
+
+@pytest.mark.parametrize("brancas, nota", [
+    (1, "1 página em branco (p. 3)."),
+    (3, "3 páginas em branco (p. 3, 4, 5)."),
+    (31, "31 páginas em branco (p. " + ", ".join(str(n) for n in range(3, 33)) + "…)."),
+])
+def test_relatorio_diz_quais_paginas_estao_em_branco(monkeypatch, brancas, nota):
+    _, rep = _ler(monkeypatch, _pdf_desenhado([b""] * (brancas + 2)), [*PAGES[:2], *[""] * brancas])
+    assert rep.blank_pages == brancas and nota in rep.notes
+
+
+def test_paginas_em_branco_com_dois_pdfs_dizem_o_arquivo(monkeypatch):
+    a, b = _blank_pdf(3, 100), _blank_pdf(2, 300)
+    jid = _enviar_arquivos(monkeypatch, [("a.pdf", a, "application/pdf"), ("b.pdf", b, "application/pdf")],
+                           {a: [*PAGES[:2], ""], b: PAGES[2:4]})
+    notes = client.get(f"/api/jobs/{jid}").json()["report"]["notes"]
+    assert [n for n in notes if "em branco" in n] == ["a.pdf: 1 página em branco (p. 3)."]
