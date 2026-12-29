@@ -27,6 +27,7 @@ class Stop:
     risk_pick: str = ""     # decisão da revisão, só para o dia: "incluir" | "excluir"
     unread: bool = False    # intimação que não pôde ser lida: entra na revisão sem endereço
     apart: bool = False     # não lida marcada como "Vai separada"
+    before_discard: tuple | None = None   # como estava antes do descarte, para o desfazer (não vai para a tela)
 
     def __post_init__(self):
         if not self.src_query:

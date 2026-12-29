@@ -5,7 +5,7 @@ import pytest
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 
-from app import addrmemory, jobs, main, models
+from app import addrmemory, jobs, main, models, riskzones
 from app import extract as ex
 from test_intimacoes import PAGES, _intimacao
 from test_multi_files import _blank_pdf, _csv, _send, _wait, client
@@ -172,9 +172,7 @@ def test_conta_fecha_depois_do_calculo(monkeypatch):
     _patch(jid, ok[0].id, discard=True)
     assert (_tally(jid)["routes"], _tally(jid)["out"]) == (1, 1)
     _patch(jid, ok[0].id, restore=True)
-    assert _tally(jid)["out"] == 1                                         # voltou para a revisão
-    _patch(jid, ok[0].id, coords=f"{ok[0].lat}, {ok[0].lon}")
-    assert (_tally(jid)["routes"], _tally(jid)["out"]) == (2, 0)
+    assert (_tally(jid)["routes"], _tally(jid)["out"]) == (2, 0)         # desfazer devolve à rota
     _patch(jid, ok[0].id, risk="excluir")
     assert (_tally(jid)["routes"], _tally(jid)["out"]) == (1, 1)
     _solve(jid, [], drivers=[{"label": "Ana"}])
@@ -303,3 +301,72 @@ def test_fora_tem_grupo_nao_lidas(monkeypatch):
         _patch(jid, _nao_lida(jid), apart=apart)
         textos = [p.extract_text() for p in PdfReader(io.BytesIO(_pdf(jid, "?fora=1").content)).pages]
         assert [t for t in textos if "(" in t] == ["DESCARTADAS (1)", "NÃO LIDAS (1)"]
+
+
+def _textos_de_fora(jid):
+    return [p.extract_text() for p in PdfReader(io.BytesIO(_pdf(jid, "?fora=1").content)).pages]
+
+
+def test_nao_lidas_sozinhas_saem_com_folha_separadora(monkeypatch):
+    jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
+    textos = _textos_de_fora(jid)
+    assert "NÃO LIDAS (1)" in textos[0] and len(textos) == 3      # a folha e as duas páginas da intimação
+
+
+def test_descartadas_sozinhas_continuam_sem_folha_separadora(monkeypatch):
+    jid = _enviar(monkeypatch, PAGES)
+    _patch(jid, 0, discard=True)
+    textos = _textos_de_fora(jid)
+    assert textos and not any("DESCARTADAS" in t for t in textos)
+
+
+def test_desfazer_descarte_devolve_a_entrega_a_rota_e_libera(monkeypatch):
+    jid = _calculado(monkeypatch, PAGES)
+    s = jobs.get(jid).stops[0]
+    antes = s.public()
+    _patch(jid, 0, discard=True)
+    _patch(jid, 0, discard=True)                        # descartar duas vezes não perde o estado anterior
+    assert _pdf(jid).status_code == 409
+    assert _patch(jid, 0, restore=True) == antes and antes["status"] == "ok"
+    assert _pdf(jid).status_code == 200
+
+
+def test_desfazer_descarte_de_nao_lida_volta_para_a_revisao_com_o_motivo(monkeypatch):
+    jid = _calculado(monkeypatch, SEGUNDA_ALTERADA)
+    n = _nao_lida(jid)
+    antes = jobs.get(jid).stops[n].public()
+    _patch(jid, n, discard=True)
+    assert _patch(jid, n, restore=True) == antes
+    assert antes["reason"] == "não lida: veja a página e digite o endereço"
+    assert _trava(jid) == {"reason": "nao_lidas", "n": 1} and _pdf(jid).status_code == 409
+    _patch(jid, n, apart=True)                          # "Vai separada" também volta
+    _patch(jid, n, discard=True)
+    assert _patch(jid, n, restore=True)["apart"] is True
+
+
+@pytest.mark.parametrize("escolha, situacao", [("excluir", "risco"), ("incluir", "ok")])
+def test_desfazer_descarte_mantem_a_decisao_de_risco(monkeypatch, escolha, situacao):
+    jid = _enviar(monkeypatch, PAGES)
+    antes = _patch(jid, 0, risk=escolha)
+    _patch(jid, 0, discard=True)
+    assert _patch(jid, 0, restore=True) == antes and antes["status"] == situacao
+
+
+def test_desfazer_descarte_confere_a_zona_de_risco_de_hoje(monkeypatch):
+    jid = _enviar(monkeypatch, PAGES)
+    s = jobs.get(jid).stops[0]
+    area = [(s.lat - .01, s.lon - .01), (s.lat - .01, s.lon + .01), (s.lat + .01, s.lon + .01), (s.lat + .01, s.lon - .01)]
+    zonas = [riskzones.RiskZone(name="Exemplo", poly=area)]
+    monkeypatch.setattr(riskzones, "in_force", lambda *a, **k: zonas)
+    _patch(jid, 0, discard=True)
+    assert _patch(jid, 0, restore=True)["status"] == "risco"     # a zona passou a valer enquanto estava descartada
+    _patch(jid, 0, discard=True)
+    zonas.clear()                                                # e deixou de valer
+    volta = _patch(jid, 0, restore=True)
+    assert (volta["status"], volta["risk"], volta["reason"]) == ("ok", "", "")
+
+
+def test_restaurar_sem_descarte_manda_para_a_revisao(monkeypatch):
+    jid = _enviar(monkeypatch, PAGES)
+    volta = _patch(jid, 0, restore=True)
+    assert (volta["status"], volta["reason"]) == ("revisar", "restaurada: corrija o endereço ou use coordenadas")

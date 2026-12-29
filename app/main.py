@@ -567,9 +567,10 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
             raise HTTPException(400, "Esta entrega ainda não foi localizada no mapa: corrija o endereço primeiro.")
         riskzones.pick(stop, body.risk)
     elif body.restore:
-        riskzones.forget(stop)
-        stop.status, stop.reason = "revisar", "restaurada: corrija o endereço ou use coordenadas"
+        _restore(stop)
     elif body.discard:
+        if stop.status != "descartado":      # descartar de novo não apaga o que havia antes
+            stop.before_discard = (stop.status, stop.reason, stop.risk, stop.risk_pick, stop.apart)
         riskzones.forget(stop)
         stop.status, stop.reason = "descartado", "descartado na revisão"
     elif body.coords:
@@ -598,6 +599,20 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
         stop.apart = body.apart
     _drop_apart([stop])
     return stop.public()
+
+
+def _restore(stop) -> None:
+    """Desfaz um descarte: a entrega volta como estava. Sem descarte para desfazer, vai para a revisão."""
+    before = stop.before_discard if stop.status == "descartado" else None
+    riskzones.forget(stop)
+    if before is None:
+        stop.status, stop.reason = "revisar", "restaurada: corrija o endereço ou use coordenadas"
+        return
+    stop.status, stop.reason, stop.risk, stop.risk_pick, stop.apart = before
+    if stop.status in ("ok", "risco") and not stop.risk_pick:
+        # localizada e sem decisão da revisão: vale a zona de risco de agora
+        stop.status, stop.reason, stop.risk = "ok", "", ""
+        riskzones.apply([stop])
 
 
 def _drop_apart(stops) -> None:
@@ -1357,7 +1372,7 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
                   for key, label in (("descartado", "DESCARTADAS"), ("risco", "ZONA DE RISCO"),
                                      ("revisar", "SEM RESOLVER"), ("nao_lidas", "NÃO LIDAS"))]
         groups = [(label, g) for label, g in groups if g]
-        if len(groups) > 1:
+        if len(groups) > 1 or groups[0][0] == "NÃO LIDAS":     # as não lidas saem sempre com a folha delas
             dividers = {g[0]: f"{label} ({len(g)})" for label, g in groups}
         ids = [i for _, g in groups for i in g]
     else:
