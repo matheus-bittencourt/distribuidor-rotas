@@ -114,12 +114,14 @@ async function kmRegister() {
     const t = r.saved_at.slice(11, 16), who = `${r.rows} entregador${r.rows === 1 ? "" : "es"}`;
     const text = `Registrado: ${who} em ${r.date.slice(8, 10)}/${r.date.slice(5, 7)} às ${t}.`
       + (r.skipped > 0 ? ` ${r.skipped} rota${r.skipped > 1 ? "s" : ""} sem entregador ficaram de fora.` : "");
-    st.textContent = text; st.classList.remove("warnline");
-    try { sessionStorage.setItem(KM_REG_KEY, JSON.stringify({ job, date: r.date, sig, text })); } catch {}
-    announce(text);
+    if (state.job === job) {   // apagado no meio do pedido: os nomes não voltam para o navegador
+      st.textContent = text; st.classList.remove("warnline");
+      try { sessionStorage.setItem(KM_REG_KEY, JSON.stringify({ job, date: r.date, sig, text })); } catch {}
+      announce(text);
+    }
     await kmRefresh();
   } catch (e) {
-    st.textContent = e.message; st.classList.add("warnline");
+    if (state.job === job) { st.textContent = e.message; st.classList.add("warnline"); }
   } finally { btn.disabled = false; }
 }
 

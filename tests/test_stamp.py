@@ -78,6 +78,8 @@ def test_codigo_nunca_e_abreviado():
     for room in range(10, 130):
         fit = stamp._fit("ROTA AB", "3/24", room)
         assert fit is None or fit[0] in ("ROTA AB  3/24", "3/24")
+    room = stamp._width("ROTA AB  3/24", stamp.MIN_SIZE) - 0.1     # um fio a menos do que o código pede
+    assert stamp._fit("ROTA AB", "3/24", room) == ("3/24", stamp.MIN_SIZE)
 
 
 def test_sem_bloco_ou_sem_espaco_nao_carimba():

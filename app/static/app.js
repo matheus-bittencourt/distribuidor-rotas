@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { job: null, cfg: null, map: null, routes: [], okCount: 0, result: null, texts: [], sent: [], printed: [], timers: {}, fromPrefs: false };
+const state = { job: null, cfg: null, map: null, routes: [], okCount: 0, result: null, texts: [], sent: [], printed: [], reprint: [], timers: {}, fromPrefs: false };
 const NS = "http://www.w3.org/2000/svg";
 const PREF_KEY = "distribuidor.prefs.v1";
 const JOB_KEY = "distribuidor.job.v1";   // só o id do processamento, para sobreviver a um recarregamento da página
@@ -25,7 +25,7 @@ const api = async (path, opts) => {
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch {}
-    throw new Error(msg);
+    throw Object.assign(new Error(msg), { status: r.status });
   }
   return r.json();
 };
@@ -358,7 +358,18 @@ async function restore(id) {
     renderIngest(j);
     if (j.state === "calculando") return awaitResult();
     if (j.state === "pronto") renderResult(await fetchResult());
-  } catch { state.job = null; setHasJob(false); show("wipe", false); try { sessionStorage.removeItem(JOB_KEY); } catch {} }
+  } catch (e) {
+    if (e.status === 404) { clearSession(); state.job = null; setHasJob(false); show("wipe", false); return; }
+    // falha que passa (rede, servidor ocupado): nada é apagado, e o botão de apagar continua à mão
+    state.job = id; show("wipe");
+    setStatus("s1status", `Não consegui recuperar a lista (${e.message}). Recarregue a página para tentar de novo.`, "err");
+  }
+}
+
+// Tudo o que este navegador guardou sobre a lista: ao apagar, ao trocar de arquivo e quando ela já não existe.
+function clearSession() {
+  try { sessionStorage.removeItem(JOB_KEY); sessionStorage.removeItem(PRESET_KEY); } catch {}
+  clearSent(); clearWho(); kmForget(); clearPrinted(); clearCalc();
 }
 
 // Mesmo comportamento das outras confirmações (twoStep): sem prazo; desarma ao sair do botão ou com Esc.
@@ -391,7 +402,7 @@ function setHasJob(on) {
   placeGuide();
 }
 function resetPanels() {
-  state.result = null; state.sent = []; state.printed = []; state.tally = state.printBlock = null; document.body.classList.remove("has-result"); placeGuide();
+  state.result = null; state.sent = []; state.printed = []; state.reprint = []; state.tally = state.printBlock = null; document.body.classList.remove("has-result"); placeGuide();
   ["review-card", "left-out", "s2", "s3", "map-card"].forEach((i) => show(i, false));
   show("s1report", false); state.lastDiscard = null; $("empty-busy").hidden = true; setStatus("s2status", ""); setStep(1);
 }
@@ -402,7 +413,7 @@ async function upload(files) {
   const fd = new FormData(); files.forEach((f) => fd.append("file", f));
   try {
     const { job_id } = await api("/api/upload", { method: "POST", body: fd });
-    state.job = job_id; state.seedList = true; clearWho(); kmForget(); clearPrinted(); clearCalc(); show("wipe"); setHasJob(true);
+    state.job = job_id; state.seedList = true; clearSession(); show("wipe"); setHasJob(true);
     try { sessionStorage.setItem(JOB_KEY, job_id); } catch {}
     await pollIngest();
   } catch (e) { setStatus("s1status", e.message, "err"); }
@@ -839,7 +850,7 @@ function recalcQuestion(sent, printed) {
 function disarmSolve() { const b = $("solve"); clearTimeout(b._t); if (b.classList.contains("armed")) { b.classList.remove("armed"); updatePlan(); } }
 function solveClick() {
   const b = $("solve"), n = state.sent.filter((s) => s.rota || s.links).length;
-  const p = state.printed.length, ask = recalcQuestion(n, p);
+  const p = new Set([...state.printed, ...state.reprint]).size, ask = recalcQuestion(n, p);
   if (state.result && ask && !b.classList.contains("armed")) {
     b.classList.add("armed"); b._armedAt = Date.now(); b._t = setTimeout(disarmSolve, 8000);
     b.textContent = ask;
@@ -904,16 +915,15 @@ async function solve() {
   try {
     const snap = calcSnapshot();   // o que foi enviado: uma mudança feita durante o cálculo já conta como desatualizado
     await post(`/api/jobs/${state.job}/solve`, solveBody());
-    // o servidor aceitou: o registro e as marcas do resultado anterior não valem mais, nem se a página recarregar agora
-    // (recusado o pedido, continuam valendo)
-    clearCalc(); clearSent(); clearPrinted(); state.sent = []; state.printed = [];
+    // o servidor aceitou: as marcas do resultado anterior não valem mais (recusado o pedido, continuam valendo), e o
+    // retrato já fica guardado, para o aviso valer mesmo se a página recarregar durante o cálculo
+    saveCalc(snap); clearSent(); clearPrinted(); state.sent = []; state.printed = []; state.reprint = [];
     try {   // lembra com qual predefinição este cálculo foi feito (para o veredito e para um recarregamento)
       const m = JSON.parse(sessionStorage.getItem(PRESET_KEY) || "{}");
       m[state.job] = document.querySelector('input[name="preset"]:checked')?.value || "custom";
       sessionStorage.setItem(PRESET_KEY, JSON.stringify(m));
     } catch {}
     await awaitResult();
-    saveCalc(snap);
     setStatus("s2status", "");
     announce("Rotas prontas");
   } catch (e) { $("s2status").removeAttribute("aria-live"); setStatus("s2status", e.message, "err"); announce(e.message); }
@@ -944,6 +954,7 @@ function whoForm(d) {
   const id = `who-${d.index}`, shown = (d.courier && state.phones?.[d.label]) || "";   // o telefone é o do nome no campo
   const input = el("input", { id, type: "text", maxlength: "80", placeholder: "Nome; telefone (opcional)", autocomplete: "off" });
   input.value = [d.courier, shown].filter(Boolean).join("; ");
+  Object.assign(input.dataset, { route: d.route, shown: input.value });
   const err = el("span", { class: "err", role: "alert", hidden: "" });
   const done = el("p", { class: "hint", hidden: "" });
   const form = el("form", { class: "whoform" }, el("label", { for: id }, "Quem leva?"), input, el("button", { type: "submit", class: "ghost" }, "Definir"), err, done,
@@ -968,9 +979,10 @@ function whoForm(d) {
       else if (phone || crewKey(name) === crewKey(d.courier)) delete typed[name];   // apagado de propósito, ou o da lista
       savePhones(typed);
     }
-    const keep = state.sent.map((x) => ({ ...x })), r = await fetchResult(), printed = state.printed;
+    const keep = state.sent.map((x) => ({ ...x })), r = await fetchResult(), { printed, reprint } = state, drafts = whoDrafts(d.route);
     renderResult(r, { keepScroll: true });
-    state.printed = printed; savePrinted(); refreshPrinted();   // o envelope leva o código da rota: a marca fica
+    Object.assign(state, { printed, reprint }); savePrinted(); refreshPrinted();   // o envelope leva o código da rota: as marcas ficam
+    restoreDrafts(drafts);
     // outra pessoa na rota: quem entrou não recebeu nada, então a rota dela volta para a fila de envio
     const swapped = crewKey(now.courier) !== crewKey(d.courier), at = state.result.drivers.findIndex((x) => x.index === d.index);
     const undone = swapped && !!(keep[at]?.rota || keep[at]?.links);
@@ -980,7 +992,9 @@ function whoForm(d) {
     if (unsent) $("sent-last").textContent = unsent;
     const cover = swapped && state.result.has_pages    // sem PDF não há capa nem envelope
       ? `Mudaram só a capa e a folha da rota ${now.route}. Os envelopes continuam valendo.` : "";
-    const note = [cover, unsent].filter(Boolean).join(" ");
+    const sheet = swapped && !state.result.has_pages && [...printed, ...reprint].includes(now.route)
+      ? `A folha da rota ${now.route} mudou: imprima de novo.` : "";
+    const note = [cover, sheet, unsent].filter(Boolean).join(" ");
     const line = $(id)?.form.querySelector("p.hint");
     if (line && note) { line.textContent = note; line.hidden = false; }
     announce(`${now.courier ? `${now.courier} leva a Rota ${now.route}` : `Rota ${now.route} voltou a ficar sem entregador`}. ${note}`);
@@ -988,6 +1002,11 @@ function whoForm(d) {
   });
   return form;
 }
+
+// Nomes digitados e ainda não confirmados em outras rotas sobrevivem ao redesenho de uma troca (por rota, não por nome).
+const whoInputs = () => [...document.querySelectorAll(".whoform input")];
+const whoDrafts = (except) => new Map(whoInputs().filter((x) => x.dataset.route !== except && x.value !== x.dataset.shown).map((x) => [x.dataset.route, x.value]));
+const restoreDrafts = (drafts) => whoInputs().forEach((x) => { if (drafts.has(x.dataset.route)) x.value = drafts.get(x.dataset.route); });
 
 // ------------------------------------------------------------------ etapa 3: resultado
 const SEP = "\n\n———\n\n";
@@ -1055,33 +1074,51 @@ function loadSent(r) {
 }
 function clearSent() { try { sessionStorage.removeItem(SENT_KEY); } catch {} }
 
-// ---- marcas de impressão, por código de rota (duas rotas podem ter o mesmo nome); mesma assinatura das de envio
+// ---- marcas de impressão, por código de rota (duas rotas podem ter o mesmo nome); mesma assinatura das de envio.
+// `printed`: aberta para impressão. `reprint`: mudou depois de aberta, e o papel antigo ainda existe.
 const PRINTED_KEY = "distribuidor.impressas.v1";
-function savePrinted() { try { sessionStorage.setItem(PRINTED_KEY, JSON.stringify({ sig: state.sig, printed: state.printed })); } catch {} }
+function savePrinted() { try { sessionStorage.setItem(PRINTED_KEY, JSON.stringify({ sig: state.sig, printed: state.printed, reprint: state.reprint })); } catch {} }
 function loadPrinted() {
   try {
     const s = JSON.parse(sessionStorage.getItem(PRINTED_KEY));
-    if (s && s.sig === state.sig) return s.printed;
+    if (s && s.sig === state.sig) return { printed: s.printed, reprint: s.reprint };
   } catch {}
-  return [];
+  return { printed: [], reprint: [] };
 }
 function clearPrinted() { try { sessionStorage.removeItem(PRINTED_KEY); } catch {} }
 function refreshPrinted() {
-  document.querySelectorAll(".driver").forEach((row) => (row.querySelector(".chip.printed").hidden = !state.printed.includes(state.result.drivers[+row.dataset.i].route)));
+  document.querySelectorAll(".driver").forEach((row) => {
+    const code = state.result.drivers[+row.dataset.i].route, again = state.reprint.includes(code);
+    row.querySelector(".chip.reprint").hidden = !again;
+    row.querySelector(".chip.printed").hidden = again || !state.printed.includes(code);
+  });
 }
-function markPrinted(codes) {
+// `replaced`: rotas cujo papel antigo o novo substitui, e que deixam de esperar reimpressão.
+function markPrinted(codes, replaced = []) {
   state.printed = [...new Set([...state.printed, ...codes])];
+  state.reprint = state.reprint.filter((c) => !replaced.includes(c));
   savePrinted(); refreshPrinted();
 }
+const pagedStops = async (job) => new Set((await api(`/api/jobs/${job}/stops`)).filter((s) => s.pages.length).map((s) => s.id));
 // Códigos das rotas que têm alguma intimação com página no PDF: só essas saem na impressão.
 const routesWithPages = (drivers, paged) => drivers.filter((d) => d.stops.some((s) => s.deliveries.some((x) => paged.has(x.id)))).map((d) => d.route);
 // `query` é o data-pdf do link: "driver=N" (uma rota) ou "" (todas).
 async function markPdf(query) {
   const job = state.job, only = new URLSearchParams(query).get("driver");
   const list = state.result.drivers.filter((d) => only === null || d.index === +only);
-  let codes = list.map((d) => d.route);   // sem resposta do servidor, marca todas: melhor avisar a mais
-  try { codes = routesWithPages(list, new Set((await api(`/api/jobs/${job}/stops`)).filter((s) => s.pages.length).map((s) => s.id))); } catch {}
-  if (state.job === job && state.result) markPrinted(codes);
+  // sem resposta do servidor, marca todas como abertas e mantém o "imprimir de novo": melhor avisar a mais
+  let codes = list.map((d) => d.route), replaced = [];
+  try { codes = replaced = routesWithPages(list, await pagedStops(job)); } catch {}
+  if (state.job === job && state.result) markPrinted(codes, replaced);
+}
+// A folha nova não substitui envelope antigo: só tira o "imprimir de novo" de rota sem nenhuma página no PDF.
+async function sheetPrinted(list) {
+  markPrinted(list.map((d) => d.route));
+  const job = state.job, pending = list.filter((d) => state.reprint.includes(d.route));
+  if (!pending.length) return;
+  let paged = [];
+  if (state.result.has_pages) { try { paged = routesWithPages(pending, await pagedStops(job)); } catch { return; } }
+  if (state.job === job && state.result) markPrinted([], pending.map((d) => d.route).filter((c) => !paged.includes(c)));
 }
 function onPdfClick(e) {
   const a = e.target.closest?.("a[data-pdf]");
@@ -1214,7 +1251,7 @@ function summarySheet(r) {
     el("p", { class: "foot" }, "Tempos e km são estimativas, sem trânsito em tempo real. Este resumo não traz nomes nem endereços de clientes."));
 }
 function printSheets(list, title) {
-  markPrinted(list.map((d) => d.route));
+  sheetPrinted(list);
   printNodes(list.map((d) => sheetFor(d, state.result)), title);
 }
 function printNodes(nodes, title) {
@@ -1360,7 +1397,7 @@ function renderResult(r, opts = {}) {
   state.result = r; state.sig = resultSig(r); state.lastCopy = null; state.phones = phoneByLabel();
   const resumed = loadSent(r);
   state.sent = resumed || dr.map(() => ({ rota: false, links: false }));
-  state.printed = loadPrinted();
+  Object.assign(state, loadPrinted());
   for (const [id, label] of [["copy-all-routes", "Copiar todas as rotas"], ["copy-all-links", "Copiar todos os links"]]) {
     const b = $(id); b.classList.remove("done"); b.replaceChildren(icon("copy"), " ", label);
   }
@@ -1394,7 +1431,7 @@ function renderResult(r, opts = {}) {
     const zoneTxt = d.unassigned ? "sem entregador" : d.group ? d.group : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
     const head = el("div", { class: "dhead" },
       el("span", { class: "swatch", style: `background:${color(i)}` }, d.route),
-      el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado"), el("span", { class: "chip printed", hidden: "" }, icon("print"), " aberta para impressão")),
+      el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado"), el("span", { class: "chip printed", hidden: "" }, icon("print"), " aberta para impressão"), el("span", { class: "chip warn reprint", hidden: "" }, icon("alert"), " imprimir de novo")),
         ...(r.has_pages && d.deliveries ? [el("span", { class: "envs" }, `Envelopes ${d.route} 1${d.deliveries > 1 ? `–${d.deliveries}` : ""}`)] : [])),
       el("div", { class: "dnums" }, el("span", {}, `${d.count} paradas · ${d.deliveries} entregas`), el("span", {}, fmtMin(d.total_min)), el("span", {}, `${Math.round(d.km)} km`)),
       el("div", { class: "bar" + (outsideDriver(d) ? " hatch" : ""), role: "img", "aria-label": `${d.label}: ${CRIT[by]} em relação à maior rota livre, ${Math.round((metric(d) / maxM) * 100)}%${outsideDriver(d) ? " (fora do equilíbrio das livres)" : ""}`, style: `--bar:${color(i)}` }, el("i", { style: `width:${Math.min(100, (metric(d) / maxM) * 100)}%` })),
@@ -1420,8 +1457,8 @@ function renderResult(r, opts = {}) {
   kmOnResult();
 }
 
-// Aviso depois de mover: as duas rotas mudam de numeração; só importa a que já estava aberta.
-const reprintText = (codes) => (codes.length ? `Imprima de novo: rota${codes.length > 1 ? "s" : ""} ${codes.join(" e ")}.` : "");
+// Aviso depois de mover: todas as rotas que ainda esperam reimpressão, não só as duas mexidas.
+const reprintText = (codes) => (!codes.length ? "" : `Imprima de novo: ${codes.length > 1 ? `rotas ${codes.slice(0, -1).join(", ")} e ${codes.at(-1)}` : `rota ${codes[0]}`}.`);
 
 // ---- mover uma parada para outro entregador de moto, com o antes e depois dos dois
 const routeTag = (x) => `Rota ${x.route} (${x.label})`;    // duas rotas podem ter o mesmo nome: o código distingue
@@ -1472,14 +1509,15 @@ async function commitMove({ pv, marked, from, dest }) {
   catch (e) { $("sent-last").textContent = e.message; announce(e.message); return; }
   // as marcas das outras rotas ficam, na assinatura nova do resultado
   const moved = state.result.drivers.filter((x) => x.index === pv.from || x.index === pv.to).map((x) => x.route);
-  const printed = state.printed.filter((c) => !moved.includes(c)), reprint = moved.filter((c) => state.printed.includes(c));
+  const paper = moved.filter((c) => state.printed.includes(c) || state.reprint.includes(c));
+  const printed = state.printed.filter((c) => !moved.includes(c)), reprint = [...new Set([...state.reprint, ...paper])];
   const r = await fetchResult();
   renderResult(r, { keepScroll: true });
   state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
-  state.printed = printed; savePrinted(); refreshPrinted();
+  Object.assign(state, { printed, reprint }); savePrinted(); refreshPrinted();
   [pv.from, pv.to].forEach((k) => document.querySelector(`.driver[data-i="${k}"] .dtoggle`)?.click());
   $("sent-last").textContent = [`Parada movida da ${from} para a ${dest}. As duas rotas foram reordenadas${marked.length ? " e as marcas de envio delas foram desfeitas" : ""}.`,
-    reprintText(reprint)].filter(Boolean).join(" ");
+    reprintText(r.drivers.map((d) => d.route).filter((c) => reprint.includes(c)))].filter(Boolean).join(" ");
   announce($("sent-last").textContent);
 }
 
@@ -1617,12 +1655,13 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// Legenda: cor + número + nome; clicar destaca a rota no mapa e enquadra só ela (clicar de novo volta a todas).
+// Legenda: cor + letra + nome; clicar destaca a rota no mapa e enquadra só ela (clicar de novo volta a todas).
 function renderLegend(r) {
   state.focusRoute = null;
   $("map-legend").replaceChildren(...r.drivers.map((d, i) => {
     const b = el("button", { type: "button", class: "lg", "aria-pressed": "false" },
-      el("span", { class: "swatch", style: `background:${color(i)}`, "aria-hidden": "true" }, d.route), el("span", { class: "lg-name" }, d.label));
+      el("span", { class: "swatch", style: `background:${color(i)}`, "aria-hidden": "true" }, d.route),
+      el("span", { class: "sr" }, `Rota ${d.route}, `), el("span", { class: "lg-name" }, d.label));
     b.addEventListener("click", () => {
       state.focusRoute = state.focusRoute === i ? null : i;
       $("map-legend").querySelectorAll(".lg").forEach((x, k) => x.setAttribute("aria-pressed", String(k === state.focusRoute)));
@@ -1727,8 +1766,7 @@ async function wipe() {
   if (!state.job) return;
   await api(`/api/jobs/${state.job}`, { method: "DELETE" }).catch(() => {});
   state.job = null; state.okCount = 0; state.result = null; state.texts = []; state.sent = [];
-  try { sessionStorage.removeItem(JOB_KEY); } catch {}
-  clearSent(); clearWho(); kmForget(); clearPrinted(); clearCalc();
+  clearSession();
   state.routes.forEach((o) => o.layers.forEach((l) => l.remove())); state.routes = [];
   resetPanels(); show("wipe", false); setHasJob(false); state.lastDiscard = null; zonesOnIngest(); if (typeof riskOnIngest === "function") riskOnIngest();
   setStatus("s1status", "Pronto: lista, nomes, endereços e rotas foram apagados da memória. O elenco salvo neste navegador não foi tocado.", "ok");

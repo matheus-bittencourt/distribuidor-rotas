@@ -1209,9 +1209,10 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 return out
             route_of.update(new_routes)
             old_total = by_idx[src]["total_min"] + by_idx[to]["total_min"]
-            res_["drivers"] = [nsrc if d["index"] == src else nto if d["index"] == to else d for d in res_["drivers"]]
+            drivers = [nsrc if d["index"] == src else nto if d["index"] == to else d for d in res_["drivers"]]
+            _number(drivers)      # cada rota conta a sua: só as duas mexidas mudam de números
+            res_["drivers"] = drivers      # só depois de numeradas: um PDF ou CSV pode ser pedido a qualquer momento
             res_["total_min"] += nsrc["total_min"] + nto["total_min"] - old_total
-            _number(res_["drivers"])      # cada rota conta a sua: só as duas mexidas mudam de números
             by2 = {d["index"]: d for d in res_["drivers"]}
             for z in res_["zones"]:
                 z["deliveries"] = sum(by2[g]["deliveries"] for g in z["drivers"])

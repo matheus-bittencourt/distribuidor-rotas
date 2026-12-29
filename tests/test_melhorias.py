@@ -67,6 +67,24 @@ def test_mover_parada_previa_nao_muda_nada_e_aplicar_troca_so_as_duas_rotas():
         assert [s["eta_min"] for s in d["stops"]] == sorted(s["eta_min"] for s in d["stops"])
 
 
+def test_mover_so_publica_as_rotas_ja_numeradas(monkeypatch):
+    """Um PDF ou CSV pedido no meio do "Mover para…" não pode pegar entrega ainda sem número."""
+    from app import jobs, main
+
+    jid = _job_with(PONTOS)
+    res = _solve(jid, [], drivers=[{"label": "A"}, {"label": "B"}])
+    numerar, publicadas = main._number, []
+
+    def conferir(drivers):
+        publicadas.append(all("seq" in x for d in jobs.get(jid).result["drivers"] for s in d["stops"] for x in s["deliveries"]))
+        numerar(drivers)
+
+    monkeypatch.setattr(main, "_number", conferir)
+    stop = res["drivers"][0]["stops"][0]["deliveries"][0]["id"]
+    assert client.post(f"/api/jobs/{jid}/move", json={"stop": stop, "to": 1, "preview": False}).status_code == 200
+    assert publicadas == [True]
+
+
 def test_mover_parada_da_zona_atualiza_a_contagem_da_zona():
     jid = _job_with(OUTSIDE + [(-30.0300, -51.2000)])
     res = _solve(jid, [{"name": "Leste", "polygon": LESTE, "drivers": [1]}], drivers=[{"label": "A"}, {"label": "B"}, {"label": "C"}])

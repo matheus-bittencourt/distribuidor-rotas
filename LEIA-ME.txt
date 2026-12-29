@@ -39,7 +39,9 @@ ROTAS, ENVELOPES E IMPRESSÃO
   as mensagens e o relatório de km. Os envelopes e o trajeto não mudam.
 - O nome do entregador a pé é opcional, no campo abaixo da caixa dele.
 - A rota mostra "aberta para impressão" depois que você abre o PDF ou manda imprimir a folha dela (o app não sabe
-  se o papel saiu). Se mover uma parada, a tela diz quais rotas imprimir de novo.
+  se o papel saiu).
+- Se mover uma parada de uma rota já aberta, ela passa a mostrar "imprimir de novo" até você abrir outra vez o
+  PDF das intimações dela. A folha da rota sozinha não basta quando há envelopes.
 - "Recalcular rotas" pede um segundo toque se já houver rota enviada ou aberta para impressão.
 - Se você mudar equipe, partida, zonas, zonas de risco ou ajustes, a tela avisa que as rotas são do cálculo
   anterior: recalcule, ou desfaça a mudança.
