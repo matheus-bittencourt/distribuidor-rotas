@@ -94,7 +94,7 @@ function zStartPayload(o) {
 }
 function zStartPicker(id, o, poly, edge, label, fallback) {
   const here = new Map();
-  for (const s of Z.stops) if (zInside([s.lat, s.lon], poly, edge)) here.set(s.address, s);
+  for (const s of Z.stops) if (s.address && zInside([s.lat, s.lon], poly, edge)) here.set(s.address, s);
   const days = [...here.keys()].sort((a, b) => a.localeCompare(b, "pt-BR"));
   const picked = o.start_lat != null;
   const sel = el("select", { id }, el("option", { value: "" }, fallback),

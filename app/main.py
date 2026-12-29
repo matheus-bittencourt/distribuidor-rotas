@@ -10,6 +10,7 @@ import io
 import re
 import threading
 from collections import Counter
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -21,10 +22,10 @@ from pydantic import BaseModel, Field
 
 from . import addrmemory, driverstore, jobs, kmlog, parity, pedestrian, riskzones, stamp, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
-from .extract import COLUMN_LABELS, NeedMapping, extract, llm_provider, to_query
+from .extract import COLUMN_LABELS, NeedMapping, check_city, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
 from .links import build_links
-from .models import ExtractReport
+from .models import ExtractReport, pending_unread
 from starlette.formparsers import MultiPartParser
 
 from . import mapdata, netguard, updater
@@ -43,7 +44,19 @@ def _size_label(n: int) -> str:
     gb = 1024 ** 3
     return f"{n // gb} GB" if n >= gb and n % gb == 0 else f"{n // (1024 * 1024)} MB"
 
-app = FastAPI(title="Distribuidor de rotas (POC)")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Liga a limpeza dos processamentos vencidos enquanto o app está no ar."""
+    stop = threading.Event()
+    threading.Thread(target=jobs.sweep_forever, args=(stop,), name="limpeza-jobs", daemon=True).start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+app = FastAPI(title="Distribuidor de rotas (POC)", lifespan=lifespan)
 
 if SETTINGS.offline:
     netguard.install()   # modo isolado: nenhuma conexão sai deste computador
@@ -145,6 +158,7 @@ class StopPatch(BaseModel):
     discard: bool | None = None
     restore: bool | None = None   # desfaz um descarte
     risk: Literal["incluir", "excluir"] | None = None   # zona de risco: incluir mesmo assim (só hoje) ou tirar
+    apart: bool | None = None     # intimação não lida: "Vai separada" (False desfaz)
 
 
 class MappingIn(BaseModel):
@@ -277,22 +291,32 @@ def basemap():
 # ------------------------------------------------------------------ ingestão
 
 def _add_file(job: jobs.Job, idx: int, filename: str, data: bytes, stops: list, rep) -> None:
-    """Junta as entregas de um arquivo às do job: renumera, marca a origem e tira código de rastreio já visto."""
-    dup = 0
-    kept = 0
+    """Junta as entregas de um arquivo às do job: renumera, marca a origem e tira código de rastreio já visto.
+    A intimação que já tinha vindo sem páginas (numa planilha) continua uma entrega só e ganha as páginas do PDF."""
+    dup = kept = joined = 0
+    if any(s.pages for s in stops):     # PDF de intimações: conta tudo o que veio, antes de tirar repetidas
+        job.received += len(stops) + rep.duplicates
+        job.repeated += rep.duplicates
     for s in stops:
-        if s.code and s.code in job.codes:
-            dup += 1
-            continue
-        if s.code:
-            job.codes.add(s.code)
+        # não lida nunca sai como repetida, nem faz outra sair: o código é a única coisa que se sabe dela
+        if s.code and not s.unread:
+            seen = job.codes.get(s.code)
+            if seen and s.pages and not seen.pages:    # endereço, posição e decisões que ela já tinha ficam
+                seen.pages, seen.src, seen.file = s.pages, idx, filename
+                joined += 1
+                continue
+            if seen:
+                dup += 1
+                job.repeated += bool(s.pages)
+                continue
+            job.codes[s.code] = s
         s.id, s.src, s.file = len(job.stops), idx, filename
         job.stops.append(s)
         kept += 1
     if any(s.pages for s in job.stops if s.src == idx):
         job.sources[idx] = data     # PDF de intimações: o original fica para o PDF de cada entregador
     job.parts.append((filename, rep))
-    job.files.append({"name": filename, "stops": kept, "rows_read": rep.rows_read, "duplicates": dup,
+    job.files.append({"name": filename, "stops": kept, "rows_read": rep.rows_read, "duplicates": dup, "joined": joined,
                       "method": rep.method, "error": ""})
 
 
@@ -306,6 +330,8 @@ def _combined_report(job: jobs.Job) -> ExtractReport:
         methods |= {m for m in rep.method.split("+") if m}
         out.rows_read += rep.rows_read
         out.skipped_lines += rep.skipped_lines
+        out.duplicates += rep.duplicates
+        out.blank_pages += rep.blank_pages
         out.dropped_columns += rep.dropped_columns
         for k, v in rep.masked.items():
             out.masked[k] = out.masked.get(k, 0) + v
@@ -316,6 +342,11 @@ def _combined_report(job: jobs.Job) -> ExtractReport:
         elif f["duplicates"]:
             out.notes.append(f"{f['name']}: {f['duplicates']} entrega(s) com código de rastreio já presente em "
                              "arquivo anterior foram ignoradas.")
+        if f["joined"]:
+            n = f["joined"]
+            out.notes.append(f"{f['name']}: {n} {'intimações já estavam' if n > 1 else 'intimação já estava'} em arquivo "
+                             f"anterior, sem páginas: ficou só uma entrega{' de cada' if n > 1 else ''}, com as páginas "
+                             "deste PDF.")
     out.method = "+".join(sorted(methods)) or "nenhum"
     return out
 
@@ -349,7 +380,8 @@ def _ingest(job: jobs.Job, mapping: dict | None = None) -> None:
                 if not multi:
                     raise
                 # um arquivo ruim não derruba os outros, mas o aviso fica visível no relatório
-                job.files.append({"name": filename, "stops": 0, "rows_read": 0, "duplicates": 0, "method": "", "error": str(exc)})
+                job.files.append({"name": filename, "stops": 0, "rows_read": 0, "duplicates": 0, "joined": 0,
+                                  "method": "", "error": str(exc)})
                 job.queue.pop(0)
                 mapping = None
                 continue
@@ -457,10 +489,47 @@ def _divider(text: str):
     return page
 
 
+def _tally(job: jobs.Job) -> dict | None:
+    """Conta das intimações: recebidas = nas rotas + depois do cálculo + fora + não lidas + repetidas.
+    Só entram as entregas de PDF de intimações; da planilha enviada junto, só o que também está no PDF."""
+    if not job.received:
+        return None
+    notices = [s for s in job.stops if s.pages]
+    calculated = job.result is not None
+    ok = [s for s in notices if s.status == "ok"]
+    routes = sum(s.id in job.routed for s in ok) if calculated else len(ok)
+    unread = sum(map(pending_unread, notices))
+    late = len(ok) - routes
+    return {"received": job.received, "routes": routes, "late": late,
+            "out": len(notices) - len(ok) - unread,      # descartadas, zona de risco e revisão
+            "unread": unread, "repeated": job.repeated, "calculated": calculated}
+
+
+def _print_block(job: jobs.Job) -> dict | None:
+    """Por que o PDF das intimações das rotas ainda não pode ser impresso (None: pode).
+    O de fora e o de uma entrega só nunca travam."""
+    unread = sum(pending_unread(s) and not s.apart for s in job.stops)
+    if unread:
+        return {"reason": "nao_lidas", "n": unread}
+    if job.result is None:
+        return None
+    # entrega que entrou, saiu ou mudou de lugar depois do cálculo: ficaria fora das duas impressões
+    ok = {s.id: (s.lat, s.lon) for s in job.stops if s.status == "ok"}
+    changed = sum(ok.get(i) != job.routed.get(i) for i in ok.keys() | job.routed.keys())
+    return {"reason": "lista_mudou", "n": changed} if changed else None
+
+
+def _block_message(block: dict) -> str:
+    if block["reason"] == "lista_mudou":
+        return "A lista mudou: recalcule para imprimir."
+    n = block["n"]
+    return f"Resolva {n} {'intimações não lidas' if n > 1 else 'intimação não lida'} para imprimir."
+
+
 def _summary(job: jobs.Job) -> dict:
     out_stops = [s for s in job.stops if s.status in OUT_STATUSES]
     with_pages = _left_out(job)
-    left = Counter(s.status for s in with_pages)
+    left = Counter("nao_lidas" if pending_unread(s) else s.status for s in with_pages)
     counts: dict[str, int] = {}
     for s in job.stops:
         counts[s.status] = counts.get(s.status, 0) + 1
@@ -468,9 +537,10 @@ def _summary(job: jobs.Job) -> dict:
     return {
         "id": job.id, "state": job.state, "message": job.message, "error": job.error,
         "progress": list(job.progress), "counts": counts, "total": len(job.stops),
-        "mapping": job.mapping_info, "files": job.files,
+        "mapping": job.mapping_info, "files": job.files, "tally": _tally(job),
+        "print_block": _print_block(job),
         "left_out": {"descartado": left["descartado"], "risco": left["risco"], "revisar": left["revisar"],
-                     "sem_pdf": len(out_stops) - len(with_pages)},
+                     "nao_lidas": left["nao_lidas"], "sem_pdf": len(out_stops) - len(with_pages)},
         "report": None if rep is None else {
             "method": rep.method, "rows_read": rep.rows_read, "masked": rep.masked,
             "dropped_columns": sorted(set(rep.dropped_columns)), "skipped_lines": rep.skipped_lines,
@@ -505,12 +575,25 @@ def job_delete(job_id: str):
 _COORDS = re.compile(r"(-?\d{1,2}[.,]\d+)\s*[,; ]\s*(-?\d{1,3}[.,]\d+)")
 
 
+def _locate(stops, retry: bool = False) -> None:
+    """Procura no mapa a pedido do operador. Sem localizador (mapa não instalado, modo isolado), diz o motivo."""
+    try:
+        geocode_stops(stops, retry=retry)
+    except Exception as exc:
+        raise HTTPException(503, f"Não foi possível usar o localizador de endereços ({exc}). Nada foi mudado: "
+                                 "tente de novo ou use coordenadas.")
+
+
 @app.patch("/api/jobs/{job_id}/stops/{stop_id}")
 def patch_stop(job_id: str, stop_id: int, body: StopPatch):
     job = _job(job_id)
     stop = next((s for s in job.stops if s.id == stop_id), None)
     if not stop:
         raise HTTPException(404, "Parada não encontrada.")
+    if stop.unread and body.address is not None and not body.address.strip():
+        # o endereço vazio viraria só "Porto Alegre, RS" e a intimação iria para o centro da cidade
+        raise HTTPException(400, "Digite o endereço que está na página.")
+    before = dict(vars(stop))
     if body.name is not None:
         stop.name = body.name.strip() or stop.name
     if body.risk:
@@ -518,9 +601,10 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
             raise HTTPException(400, "Esta entrega ainda não foi localizada no mapa: corrija o endereço primeiro.")
         riskzones.pick(stop, body.risk)
     elif body.restore:
-        riskzones.forget(stop)
-        stop.status, stop.reason = "revisar", "restaurada: corrija o endereço ou use coordenadas"
+        _restore(stop)
     elif body.discard:
+        if stop.status != "descartado":      # descartar de novo não apaga o que havia antes
+            stop.before_discard = (stop.status, stop.reason, stop.risk, stop.risk_pick, stop.apart)
         riskzones.forget(stop)
         stop.status, stop.reason = "descartado", "descartado na revisão"
     elif body.coords:
@@ -538,12 +622,42 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
     elif body.address is not None:
         stop.address, stop.query, stop.status = body.address.strip(), to_query(body.address), "pendente"
         stop.cep = find_cep(stop.address)
-        geocode_stops([stop])
+        if not check_city(stop, stop.address):
+            try:
+                _locate([stop])
+            except HTTPException:
+                vars(stop).update(before)      # senão ficaria "pendente": fora da revisão, da trava e do PDF de fora
+                raise
         if stop.status == "ok":
             addrmemory.remember(stop.src_query, stop.lat, stop.lon)    # o texto ORIGINAL da lista passa a valer
         riskzones.forget(stop)
         riskzones.apply([stop])
+    elif body.apart is not None:
+        if not pending_unread(stop):
+            raise HTTPException(400, "Só uma intimação não lida, ainda sem endereço, pode ir separada.")
+        stop.apart = body.apart
+    _drop_apart([stop])
     return stop.public()
+
+
+def _restore(stop) -> None:
+    """Desfaz um descarte: a entrega volta como estava. Sem descarte para desfazer, vai para a revisão."""
+    before = stop.before_discard if stop.status == "descartado" else None
+    riskzones.forget(stop)
+    if before is None:
+        stop.status, stop.reason = "revisar", "restaurada: corrija o endereço ou use coordenadas"
+        return
+    stop.status, stop.reason, stop.risk, stop.risk_pick, stop.apart = before
+    if stop.status in ("ok", "risco") and not stop.risk_pick:
+        # localizada e sem decisão da revisão: vale a zona de risco de agora
+        stop.status, stop.reason, stop.risk = "ok", "", ""
+        riskzones.apply([stop])
+
+
+def _drop_apart(stops) -> None:
+    """Localizada ou descartada, a não lida deixa de ir separada."""
+    for s in stops:
+        s.apart = s.apart and pending_unread(s)
 
 
 class MemoryIn(BaseModel):
@@ -569,8 +683,9 @@ def addr_memory_forget():
 @app.post("/api/jobs/{job_id}/regeocode")
 def regeocode(job_id: str):
     job = _job(job_id)
-    geocode_stops(job.stops, retry=True)
+    _locate(job.stops, retry=True)
     riskzones.apply(job.stops)
+    _drop_apart(job.stops)
     return _summary(job)
 
 
@@ -756,6 +871,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         ok, visits, stop_xy = _visits(job)
         if not ok:
             raise ValueError("Não há endereços localizados para roteirizar.")
+        routed = {s.id: (s.lat, s.lon) for s in ok}   # antes das contas: a revisão pode mudar enquanto calcula
         job.state, job.message = "calculando", "Calculando tempos de deslocamento e rotas"
 
         zone_names, zone_centers = zones.load()
@@ -1011,10 +1127,16 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 "visits": int((labels == zi).sum()), "deliveries": sum(m["deliveries"] for m in members),
                 "near_border": near[zi], "warning": warn,
             })
-        failed = []                      # intimações em que não há onde pôr o número
+        failed = []                      # páginas sem lugar para o número, por PDF (com o nome, se há mais de um)
         if job.sources:
             job.message, readers = "Procurando o lugar do número nas intimações", {}
-            failed = sorted(s.pages[0] + 1 for s in ok if s.pages and s.src in job.sources and _slot(job, s, readers) is None)
+            missing: dict[int, list] = {}
+            for s in ok:
+                if s.pages and s.src in job.sources and _slot(job, s, readers) is None:
+                    missing.setdefault(s.src, []).append(s)
+            failed = [{"file": group[0].file if len(job.sources) > 1 else "", "pages": sorted(s.pages[0] + 1 for s in group)}
+                      for _, group in sorted(missing.items())]
+        job.routed = routed
         job.result = {
             "depot": {"lat": depot[0], "lon": depot[1], "address": req.depot.address or ""},
             "balance": req.balance, "balance_by": req.balance_by, "km_tolerance": req.km_tolerance, "zone_weight": zw, "matrix": method["v"], "service_seconds": service,
@@ -1037,6 +1159,8 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             """Passa uma parada (e as entregas do mesmo ponto) de uma rota de moto para outra e reordena só essas duas.
             Com preview=True só devolve antes e depois; a mesma conta é reaproveitada se logo em seguida vier a aplicação."""
             res_ = job.result
+            if res_ is None:
+                raise HTTPException(409, "Calcule as rotas antes de mover paradas.")
             by_idx = {d["index"]: d for d in res_["drivers"]}
             vi = next((j for j, v in enumerate(visits) if any(x.id == stop_id for x in v)), None)
             if vi is None:
@@ -1125,10 +1249,11 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
 def move_stop(job_id: str, body: MoveIn):
     """Mover uma parada de um entregador de moto para outro, antes de enviar as rotas (preview=True mostra o antes e depois)."""
     job = _job(job_id)
-    if job.state != "pronto" or job.result is None or job.mover is None:
+    mover = job.mover            # lido uma vez: um recálculo pode começar no meio do pedido
+    if job.state != "pronto" or job.result is None or mover is None:
         raise HTTPException(409, "Calcule as rotas antes de mover paradas.")
     with job.lock:
-        return job.mover(body.stop, body.to, body.preview)
+        return mover(body.stop, body.to, body.preview)
 
 
 @app.post("/api/jobs/{job_id}/solve")
@@ -1141,6 +1266,7 @@ def start_solve(job_id: str, req: SolveIn):
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     job.state, job.error, job.result = "calculando", "", None
+    job.routed = {}
     job.mover = job.pending_move = None
     threading.Thread(target=_run_solve, args=(job, req), daemon=True).start()
     return _summary(job)
@@ -1149,9 +1275,10 @@ def start_solve(job_id: str, req: SolveIn):
 @app.get("/api/jobs/{job_id}/result")
 def result(job_id: str):
     job = _job(job_id)
-    if job.result is None:
+    found = job.result
+    if found is None:
         raise HTTPException(409, "Resultado ainda não disponível.")
-    return job.result
+    return found
 
 
 # ------------------------------------------------------------------ histórico de km por entregador
@@ -1199,9 +1326,10 @@ def _km_date(value: str | None) -> str | None:
 def km_register(job_id: str, body: KmDayIn):
     job = _job(job_id)
     with job.lock:
-        if job.result is None or job.state != "pronto":
+        found = job.result
+        if found is None or job.state != "pronto":
             raise HTTPException(409, "Calcule as rotas antes de registrar o dia.")
-        rows, skipped = _km_rows(job.result)
+        rows, skipped = _km_rows(found)
     date = _km_date(body.date) or datetime.date.today().isoformat()
     saved_at = datetime.datetime.now().isoformat(timespec="seconds")
     try:
@@ -1250,10 +1378,11 @@ def km_clear():
 def set_courier(job_id: str, body: WhoIn):
     """"Quem leva?": dá nome a uma rota calculada sem entregador, sem recalcular. O número no envelope continua o da zona."""
     job = _job(job_id)
-    if job.state != "pronto" or job.result is None:
+    found = job.result
+    if job.state != "pronto" or found is None:
         raise HTTPException(409, "Calcule as rotas antes de dizer quem leva.")
     with job.lock:
-        d = next((d for d in job.result["drivers"] if d["index"] == body.driver), None)
+        d = next((d for d in found["drivers"] if d["index"] == body.driver), None)
         if d is None:
             raise HTTPException(404, "Rota não encontrada.")
         if not d.get("assignable"):
@@ -1270,8 +1399,9 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
               fora: bool = False):
     """Páginas das intimações de um entregador (ou de todos, um após o outro), na ordem da rota; com
     `stop`, só as de uma entrega (para conferir o original na revisão); com `fora`, as das entregas que não entram
-    nas rotas (descartadas, em zona de risco e sem resolver). Com `numerar`, cada intimação de uma rota
-    leva o número dela na janela do envelope. Abre no navegador, que já oferece imprimir e salvar."""
+    nas rotas (descartadas, em zona de risco, sem resolver e não lidas). Com `numerar`, cada intimação de uma rota
+    leva o número dela na janela do envelope. Abre no navegador, que já oferece imprimir e salvar.
+    O PDF das rotas é recusado (409) enquanto a conta das intimações não fecha (ver `_print_block`)."""
     from pypdf import PdfReader, PdfWriter
 
     job = _job(job_id)
@@ -1287,16 +1417,22 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
         left = _left_out(job)
         if not left:
             raise HTTPException(404, "Nenhuma intimação ficou de fora das rotas.")
-        groups = [(label, [s.id for s in left if s.status == st])
-                  for st, label in (("descartado", "DESCARTADAS"), ("risco", "ZONA DE RISCO"), ("revisar", "SEM RESOLVER"))]
+        kind = {s.id: "nao_lidas" if pending_unread(s) else s.status for s in left}
+        groups = [(label, [i for i, k in kind.items() if k == key])
+                  for key, label in (("descartado", "DESCARTADAS"), ("risco", "ZONA DE RISCO"),
+                                     ("revisar", "SEM RESOLVER"), ("nao_lidas", "NÃO LIDAS"))]
         groups = [(label, g) for label, g in groups if g]
-        if len(groups) > 1:
+        if len(groups) > 1 or groups[0][0] == "NÃO LIDAS":     # as não lidas saem sempre com a folha delas
             dividers = {g[0]: f"{label} ({len(g)})" for label, g in groups}
         ids = [i for _, g in groups for i in g]
     else:
-        if job.result is None:
+        found = job.result
+        block = _print_block(job) if found is not None else None
+        if block:
+            raise HTTPException(409, _block_message(block))
+        if found is None or job.result is not found:     # recálculo no meio da conferência: ela não vale para este
             raise HTTPException(409, "Resultado ainda não disponível.")
-        drivers = [d for d in job.result["drivers"] if driver is None or d["index"] == driver]
+        drivers = [d for d in found["drivers"] if driver is None or d["index"] == driver]
         if not drivers:
             raise HTTPException(404, "Entregador não encontrado.")
         ids = [x["id"] for d in drivers for r in d["stops"] for x in r["deliveries"]]
@@ -1331,13 +1467,14 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
 @app.get("/api/jobs/{job_id}/export.csv")
 def export_csv(job_id: str, driver: int | None = None):
     job = _job(job_id)
-    if job.result is None:
+    found = job.result
+    if found is None:
         raise HTTPException(409, "Resultado ainda não disponível.")
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["entregador", "ordem", "nome", "endereco", "codigo_rastreio", "zona", "latitude", "longitude",
                 "chegada_estimada_min", "distancia_trecho_km", "numero"])
-    for d in job.result["drivers"]:
+    for d in found["drivers"]:
         if driver is not None and d["index"] != driver:
             continue
         for r in d["stops"]:

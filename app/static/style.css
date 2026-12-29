@@ -188,6 +188,10 @@ details.why > summary::-webkit-details-marker { display: none; }
 @container (max-width: 720px) { .review .row { grid-template-columns: 1fr; } }
 
 /* ---- resultado */
+/* conta das intimações e PDF das rotas travado */
+.tally { margin: .5rem 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+a[data-pdf][aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.lock-why { color: var(--warn); font-size: .8125rem; font-weight: 600; }
 .summary { margin: .25rem 0 .75rem; }
 .headline { font: 700 1.5rem/1.2 var(--font-head); margin: 0 0 .6rem; }
 .ranges { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: 1px; margin: .25rem 0 0; border: 1px solid var(--line); border-radius: var(--ctl); background: var(--line); overflow: hidden; }
@@ -245,6 +249,9 @@ button.done { color: var(--ok); border-color: var(--ok); }
 .menu { position: absolute; z-index: 30; left: 0; top: calc(100% + 4px); min-width: 15rem; display: grid; padding: .25rem; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 28px rgb(0 0 0 / .28); }
 .menu > * { display: flex; align-items: center; gap: .5rem; min-height: var(--tap); padding: 0 .75rem; border: 0; border-radius: 6px; background: none; color: var(--ink); font-weight: 500; text-decoration: none; justify-content: flex-start; width: 100%; text-align: left; }
 .menu > *:hover { background: var(--field); }
+.menu > a[aria-disabled="true"]:hover { background: none; }
+.menu > .lock-why { min-height: 0; padding: 0 .75rem .4rem; color: var(--warn); font-size: .8125rem; }
+.menu > .lock-why:hover { background: none; }
 .driver .body { padding: 0 0 1rem; }
 .links { display: flex; flex-wrap: wrap; gap: .5rem; margin: .25rem 0 .75rem; }
 .links a { display: inline-flex; align-items: center; min-height: var(--tap); padding: 0 .9rem; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); text-decoration: none; font-weight: 600; font-size: .8125rem; }

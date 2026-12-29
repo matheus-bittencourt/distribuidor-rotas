@@ -89,11 +89,38 @@ Rua y, 543;Alberto Jota;BR00123POA
   dados) e nos dias seguintes é reconhecido sozinho.
 - **Vários arquivos de uma vez** (até 20, 500 MB cada e 2 GB no total; escolha ou arraste todos): viram uma
   lista só, com a origem de cada entrega. Código de rastreio repetido entre arquivos entra uma vez só
-  (a tela mostra quantas foram ignoradas por arquivo; entregas sem código não são comparadas). Pode misturar
+  (a tela mostra quantas foram ignoradas por arquivo; entregas sem código não são comparadas). Se a planilha veio
+  antes do PDF de intimações, a entrega que está nos dois fica com o endereço da planilha e as páginas do PDF. Pode misturar
   formatos, e se um deles precisar do mapeamento de colunas a tela pergunta só por ele. Um arquivo que não
   puder ser lido não derruba os outros: fica marcado em vermelho e nas notas, porque as entregas dele não
   entram na lista. Com PDFs de intimações, o PDF de cada entregador junta as páginas de cada PDF de origem.
 - Texto livre / PDF / planilha sem colunas: usa IA local (Ollama) ou, sem ela, a heurística.
+- **PDF de intimações:** lido por um modelo fixo, sem IA (ver abaixo).
+
+## PDF de intimações
+
+Cada página do PDF tem um destino: intimação lida, não lida, repetida (mesmo código de rastreio) ou em branco (sem
+texto, imagem ou desenho). O relatório da leitura diz quais páginas estão em branco; a que não puder ser verificada
+não conta como em branco.
+
+- **Não lida** (sem endereço, ou página que não se liga a nenhuma intimação): entra na revisão como
+  “(não lida, página 12)”, com o motivo “não lida: veja a página e digite o endereço” e o link **ver no PDF
+  (nova aba)**. Digite o endereço e toque em **Buscar**, cole as coordenadas e toque em **Usar coords**, toque em
+  **Descartar** ou marque **Vai separada** (você a entrega à parte; **Desfazer: vai separada** volta atrás).
+- **Conta**, no relatório da leitura e no resumo das rotas (parcela zero não aparece):
+  `207 recebidas = 190 nas rotas + 12 fora + 3 não lidas + 2 repetidas`.
+  - **recebidas:** tudo o que veio dos PDFs de intimações (da planilha enviada junto, só entra o que também está no PDF);
+  - **nas rotas:** entraram no cálculo (antes dele, aparece **localizadas**);
+  - **localizadas depois do cálculo:** ainda não estão nas rotas; recalcule;
+  - **fora:** descartadas, em zona de risco ou ainda na revisão;
+  - **não lidas:** ainda sem endereço e não descartadas, incluindo as que vão separadas;
+  - **repetidas:** código de rastreio que já tinha entrado.
+- **Trava de impressão:** **Intimações desta rota (PDF, nova aba)** e **Intimações de todas as rotas (PDF, nova
+  aba)** ficam travados enquanto houver não lida sem resolver (com endereço, descartada ou marcada **Vai separada**)
+  ou quando a lista mudou depois do cálculo (“A lista mudou: recalcule para imprimir”): recalcule ou desfaça a
+  mudança.
+- **Intimações de fora:** **Intimações fora das rotas (PDF, nova aba)** nunca trava; as não lidas pendentes, mesmo
+  as que vão separadas, saem no grupo **NÃO LIDAS**, com folha separadora.
 
 ## Como cada requisito foi tratado
 
@@ -101,7 +128,7 @@ Rua y, 543;Alberto Jota;BR00123POA
 |---|---|
 | Só Porto Alegre | Endereço sem cidade é consultado "em Porto Alegre"; cidade da região metropolitana no texto ou no resultado do mapa, ou ponto fora do município, vai para **revisar**. Casas de entregadores podem ficar fora de POA. |
 | Descartar CPF, dívida etc. | Colunas sensíveis caem pelo cabeçalho; o restante passa por regex local (CPF, CNPJ, valores, telefone, e-mail, datas, números longos) **antes** de qualquer uso de IA; a saída da IA é mascarada e conferida contra a linha original. |
-| Arquivos apagados | O arquivo nunca vai para disco. Dados só em memória, somem em 2 h ou no botão "Apagar tudo agora". |
+| Arquivos apagados | O arquivo nunca vai para disco. Dados só em memória, somem depois de 10 h sem uso ou no botão "Apagar dados da sessão". |
 | Centenas de linhas, por zonas | Cada parada é associada a uma das 10 zonas da cidade (`app/zones.json`). **A zona pesa no máximo 15%** (controle "Peso das zonas", padrão 10%): ela puxa as paradas para o centro da zona e penaliza levemente paradas fora da zona do entregador, mas a carga (km, entregas e tempo) vem antes. A tela mostra a zona principal de cada entregador e a % de paradas dentro dela. |
 | Enviar ao entregador | Dois botões por entregador: **Rota** (paradas na ordem, com nome, endereço e código) e **Links** (só os links do Maps, em trechos de até 10 paradas), para enviar em duas mensagens seguidas no WhatsApp. **Imprimir** gera a lista **completa** do entregador (todas as paradas e entregas, sem o corte de 10 dos links), em A4, com coluna de conferência; "Imprimir todas" põe um entregador por folha. |
 | Várias entregas no mesmo endereço | Entregas no mesmo ponto (casa ou condomínio, com Bloco/apto diferentes) viram **uma parada só**: o entregador para uma vez, o Maps não repete o ponto e o tempo parado soma `EXTRA_DELIVERY_SECONDS` (45 s) por entrega a mais. A lista e o CSV continuam com uma linha por entrega. |
@@ -235,7 +262,7 @@ Opcional. Dois arquivos em `data/`, ao lado do executável, e nada mais: sem ele
 
 ## Número no envelope
 
-Cada rota numera as suas entregas na ordem de visita (**N/total**), na tela, na rota impressa e no CSV (coluna `numero`). A contagem é por nome no envelope: com vários entregadores na mesma zona, o primeiro leva, por exemplo, 1 a 12 de 24 e o segundo 13 a 24, e cada cartão mostra a sua faixa. Quando a lista veio de PDF de intimações, os PDFs gerados pelo app levam `ROTA ZONA  3/24` (ou `ROTA CENTRO`, ou `ROTA` com o nome do entregador nas rotas sem zona) na 2ª página, na linha do rótulo DESTINATÁRIO, que aparece na janela do envelope. A posição é medida em cada intimação: nada do texto original é coberto, o nome é abreviado se precisar, e intimação sem espaço livre sai sem número, com aviso na tela dizendo a página. **Numerar os envelopes nos PDFs** (menu "Todas as rotas") desliga. O arquivo enviado não é alterado; mover uma parada renumera (a tela avisa quais intimações reimprimir).
+Cada rota numera as suas entregas na ordem de visita (**N/total**), na tela, na rota impressa e no CSV (coluna `numero`). A contagem é por nome no envelope: com vários entregadores na mesma zona, o primeiro leva, por exemplo, 1 a 12 de 24 e o segundo 13 a 24, e cada cartão mostra a sua faixa. Quando a lista veio de PDF de intimações, os PDFs gerados pelo app levam `ROTA ZONA  3/24` (ou `ROTA CENTRO`, ou `ROTA` com o nome do entregador nas rotas sem zona) na 2ª página, na linha do rótulo DESTINATÁRIO, que aparece na janela do envelope. A posição é medida em cada intimação: nada do texto original é coberto e o nome é abreviado se precisar. Para proteger o código de barras, o número não é impresso quando há texto, imagem ou desenho no lugar dele, ou quando o app não consegue verificar; a intimação sai sem número, com aviso na tela dizendo a página. **Numerar os envelopes nos PDFs** (menu "Todas as rotas") desliga. O arquivo enviado não é alterado; mover uma parada renumera (a tela avisa quais intimações reimprimir).
 
 ## Aparência
 
@@ -301,13 +328,13 @@ A fonte é a **Bahnschrift** (já vem no Windows); em outros sistemas cai para u
 - **Localização atual dos entregadores** em tempo real exige um link hospedado (próximo passo); a POC
   usa o ponto padrão ou o endereço informado.
 - **Sessão sobrevive a recarregar a página.** O navegador guarda só o id do processamento (`sessionStorage`);
-  o servidor mantém lista e resultado por `JOB_TTL_MINUTES` (2 h). Reiniciar o servidor apaga tudo.
+  o servidor mantém lista e resultado até `JOB_TTL_MINUTES` sem uso (10 h). Reiniciar o servidor apaga tudo.
 - **Marcador de "já copiei".** O ✓ em "Copiar rota" e "Copiar links" vale só para esta tela e some ao
   recalcular; não registra se a mensagem foi de fato enviada no WhatsApp.
 - **Elenco lembrado no navegador.** Ao calcular, nomes e casas dos entregadores e os ajustes ficam no
   `localStorage` deste navegador (nunca no servidor). "Esquecer" remove; "Apagar dados da sessão" apaga a
   lista do dia, mas não o elenco.
-- **PDF escaneado** não é lido (sem OCR). O limite de 9 intermediários por link do Maps é o documentado:
+- **PDF escaneado** não é lido (sem OCR); no PDF de intimações, confira na revisão as páginas não lidas. O limite de 9 intermediários por link do Maps é o documentado:
   confirme no seu uso. O app não tem login: rode só em `127.0.0.1`.
 
 ## Estrutura
@@ -318,5 +345,7 @@ app/extract.py    leitura, modelos, IA       app/zones.py     zonas de Porto Ale
 app/templates.py  formatos salvos            app/matrix.py    tempos (estimativa / OSRM)
 app/geocode.py    endereço → coordenadas     app/links.py     links do Maps fragmentados
 app/jobs.py       estado em memória          app/main.py      API + páginas estáticas
+app/intimacoes.py dono de cada página        app/stamp.py     número no envelope
+app/pageink.py    desenhos e imagens visíveis de uma página
 scripts/          amostras fictícias, teste ponta a ponta (e2e_api.py) e teste de fumaça do executável (smoke_exe.py)
 ```

@@ -20,7 +20,7 @@ from typing import Callable
 
 import httpx
 
-from . import intimacoes, templates
+from . import intimacoes, pageink, templates
 from .config import RMPA_CITIES, SETTINGS
 from .models import ExtractReport, RawEntry, Stop
 from .sanitize import clean_value, is_sensitive_header, mask_text, norm_header, strip_accents
@@ -101,6 +101,33 @@ def _read_pdf_pages(data: bytes) -> list[str]:
     from pypdf import PdfReader
 
     return [page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages]
+
+
+def _image_pages(data: bytes, candidates: list[int]) -> set[int]:
+    """Quais das páginas indicadas (sem texto) têm imagem ou desenho. Só é em branco a que comprovadamente não
+    mostra nada: a que não puder ser examinada conta como tendo, porque é melhor mandar uma folha a mais para a
+    revisão do que perder uma intimação digitalizada."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except Exception:
+        return set(candidates)
+    found: set[int] = set()
+    for i in candidates:
+        try:
+            page = reader.pages[i]
+            if page.images.keys() or pageink.boxes(page) != []:     # None: não deu para verificar
+                found.add(i)
+        except Exception:
+            found.add(i)
+    return found
+
+
+def _blank_note(blank: list[int]) -> str:
+    """Quais páginas foram tidas como em branco, para o operador conferir (as 30 primeiras)."""
+    shown = ", ".join(str(p + 1) for p in blank[:30]) + ("…" if len(blank) > 30 else "")
+    return f"{len(blank)} página{'s' if len(blank) > 1 else ''} em branco (p. {shown})."
 
 
 def _pdf_lines(pages: list[str]) -> list[str]:
@@ -389,7 +416,9 @@ def _llm_lines(lines: list[str], rep: ExtractReport, progress: Progress, provide
 _COMPL = re.compile(r"\b(?:apto?|apartamento|ap|bloco|bl|sala|casa|fundos|cj|conj|loja|andar|torre)\b\.?\s*\w*", re.I)
 _OTHER_CITIES = [c for c in RMPA_CITIES if c != "porto alegre"]
 _OTHER_CITY_RE = re.compile(
-    r"[,/-]\s*(" + "|".join(re.escape(strip_accents(c)) for c in _OTHER_CITIES) + r")\b", re.I
+    r"[,/-]\s*(" + "|".join(re.escape(strip_accents(c)) for c in _OTHER_CITIES)
+    # "portão 2" e "portão azul" são do prédio, não a cidade; e um "Porto Alegre" escrito depois vale mais
+    + r")\b(?<!portao(?=\s+(?!RS\b)\w))(?!.*[,/-]\s*porto alegre\b)", re.I
 )
 
 
@@ -409,6 +438,17 @@ def other_city(address: str) -> str | None:
     return m.group(1).title() if m else None
 
 
+def check_city(stop: Stop, address: str) -> bool:
+    """Confere a cidade do endereço que a entrega acaba de receber (da lista ou da revisão). De outra cidade, fica na
+    revisão e sem posição: a busca, só na capital, acharia a rua de mesmo nome em Porto Alegre. True = é de outra."""
+    stop.city = other_city(address) or ""
+    if stop.city:
+        stop.status, stop.reason = "revisar", f"fora de Porto Alegre ({stop.city}): entregas só na capital"
+        stop.lat = stop.lon = None
+        stop.note = ""
+    return bool(stop.city)
+
+
 def _to_stops(entries: list[RawEntry], rep: ExtractReport) -> list[Stop]:
     stops: list[Stop] = []
     seen: set[str] = set()
@@ -422,13 +462,20 @@ def _to_stops(entries: list[RawEntry], rep: ExtractReport) -> list[Stop]:
         display = e.address + (f" ({e.complement})" if e.complement else "")
         s = Stop(id=len(stops), name=e.name or "(sem nome)", address=display,
                  query=to_query(e.query or e.address), code=e.code, pages=list(e.pages), cep=find_cep(e.address))
-        city = other_city(e.address)
-        if city:
-            s.status, s.reason = "revisar", f"fora de Porto Alegre ({city}): entregas só na capital"
+        check_city(s, e.address)
         stops.append(s)
+    rep.duplicates = dup
     if dup:
         rep.notes.append(f"{dup} linha(s) com código de rastreio repetido foram ignoradas (códigos devem ser únicos).")
     return stops
+
+
+def _unread_stops(unread: list[intimacoes.Unread], first_id: int) -> list[Stop]:
+    """Intimações não lidas como entregas em revisão, sem endereço. Não passam pela eliminação de repetidas."""
+    return [Stop(id=first_id + i, name=f"(não lida, página {u.pages[0] + 1})", address="", query="", code=u.code,
+                 pages=list(u.pages), status="revisar", reason="não lida: veja a página e digite o endereço",
+                 unread=True)
+            for i, u in enumerate(unread)]
 
 
 def extract(filename: str, data: bytes, progress: Progress = lambda _m: None,
@@ -456,15 +503,18 @@ def extract(filename: str, data: bytes, progress: Progress = lambda _m: None,
         if not lines:
             raise ValueError("O PDF não tem texto selecionável (parece escaneado). OCR ainda não está na POC.")
         if intimacoes.is_intimacao(pages):  # modelo conhecido: leitura direta, sem IA
-            entries, failed = intimacoes.parse(pages)
-            rep.method, rep.rows_read = "intimação de protesto", len(entries) + failed
-            rep.skipped_lines = failed
+            textless = [i for i, text in enumerate(pages) if not text.strip()]
+            found = intimacoes.split(pages, _image_pages(data, textless) if textless else ())
+            entries = found.entries
+            rep.method, rep.rows_read = "intimação de protesto", len(entries) + len(found.unread)
+            rep.blank_pages = len(found.blank)
+            if found.blank:
+                rep.notes.append(_blank_note(found.blank))
             rep.notes.append("PDF de intimações reconhecido: lidos só nome, endereço e protocolo; CPF/CNPJ e valores foram descartados.")
-            if failed:
-                rep.notes.append(f"{failed} intimação(ões) sem endereço legível ficaram de fora.")
-            if not entries:
+            if not entries and not found.unread:
                 raise ValueError("Nenhum endereço foi encontrado no arquivo.")
-            return _to_stops(entries, rep), rep
+            stops = _to_stops(entries, rep)
+            return stops + _unread_stops(found.unread, len(stops)), rep
     else:
         raise ValueError("Formato não suportado. Envie .xlsx, .csv ou .pdf.")
 

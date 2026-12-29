@@ -178,3 +178,58 @@ def test_cor_e_coronel():
     from app.streetnames import words
 
     assert words("Rua Cor Aparicio Borges") == ["rua", "coronel", "aparicio", "borges"]
+
+
+def _donos(s):
+    return sorted(p for g in [*(e.pages for e in s.entries), *(u.pages for u in s.unread), s.blank] for p in g)
+
+
+def test_rotulo_alterado_vira_nao_lida_e_nao_entra_no_maco_da_anterior():
+    pages = [t.replace("DEVEDOR/RESPONSÁVEL", "SACADO") if i == 2 else t for i, t in enumerate(PAGES)]
+    s = intimacoes.split(pages)
+    assert [e.pages for e in s.entries] == [[0, 1], [4, 5]]
+    assert [(u.pages, u.code) for u in s.unread] == [([2, 3], "AB000000000002BR")]
+    assert _donos(s) == list(range(6))
+
+
+def test_primeira_alterada_nao_impede_reconhecer_o_modelo():
+    pages = [PAGES[0].replace("DEVEDOR/RESPONSÁVEL", "SACADO"), *PAGES[1:]]
+    assert intimacoes.is_intimacao(pages)
+    assert intimacoes.split(pages).unread[0].pages == [0, 1]
+
+
+def test_pagina_extra_so_segue_com_o_mesmo_codigo():
+    com = intimacoes.split([*PAGES[:2], *["anexo AB000000000001BR"] * 4, *PAGES[2:]])
+    assert com.entries[0].pages == [0, 1, 2, 3, 4, 5] and not com.unread
+    sem = intimacoes.split([*PAGES[:2], *["anexo"] * 4, *PAGES[2:]])
+    assert sem.entries[0].pages == [0, 1] and [u.pages for u in sem.unread] == [[2, 3], [4, 5]]
+    assert _donos(sem) == list(range(10))
+
+
+def test_sem_endereco_e_nao_lida_com_todas_as_paginas():
+    s = intimacoes.split(["DEVEDOR/RESPONSÁVEL: FULANO", "AR AB000000000009BR", *PAGES[:2]])
+    assert [(u.pages, u.code) for u in s.unread] == [([0, 1], "AB000000000009BR")]
+
+
+def test_em_branco_e_so_sem_texto_e_sem_imagem():
+    pages = [*PAGES[:2], "", "", *PAGES[2:4]]
+    s = intimacoes.split(pages, images={3})
+    assert s.blank == [2] and [u.pages for u in s.unread] == [[3]]
+    assert _donos(s) == list(range(6))
+
+
+def test_folha_digitalizada_logo_apos_a_capa_e_da_intimacao():
+    # a em branco no meio não ocupa o lugar de "página seguinte"
+    s = intimacoes.split([PAGES[0], "", "", *PAGES[2:4]], images={2})
+    assert [e.pages for e in s.entries] == [[0, 2], [3, 4]] and s.blank == [1] and not s.unread
+
+
+def test_pagina_seguinte_com_outro_codigo_nao_e_da_intimacao():
+    s = intimacoes.split([PAGES[0], PAGES[3]])
+    assert [e.pages for e in s.entries] == [[0]]
+    assert [(u.pages, u.code) for u in s.unread] == [([1], "AB000000000002BR")]
+
+
+def test_parse_conta_as_nao_lidas():
+    entries, failed = intimacoes.parse([*PAGES[:2], "anexo", "anexo"])
+    assert len(entries) == 1 and failed == 1

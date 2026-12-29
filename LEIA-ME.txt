@@ -6,9 +6,28 @@ DISTRIBUIDOR DE ROTAS - uso no pen drive
    Se o Windows avisar que o programa não é assinado: "Mais informações" > "Executar assim mesmo".
 
 2. Envie a lista do dia, informe os entregadores e calcule as rotas.
+   Com PDF de intimações, veja "PDF DE INTIMAÇÕES", abaixo.
 
 3. Para encerrar, feche a janela preta. A lista, os nomes e os endereços ficam só na memória
-   e somem quando o app fecha. Nada é gravado no pen drive nem no computador.
+   e somem quando o app fecha, ao clicar em "Apagar dados da sessão" ou depois de
+   10 h sem uso. Nada é gravado no pen drive nem no computador.
+
+PDF DE INTIMAÇÕES
+- Intimação que o app não conseguiu ler aparece na revisão como "(não lida, página 12)". Toque em
+  "ver no PDF (nova aba)" e escolha: digitar o endereço e "Buscar", colar as coordenadas e "Usar coords",
+  "Descartar" ou "Vai separada" (você a entrega à parte; "Desfazer: vai separada" volta atrás).
+- Confira a conta. Exemplo: "207 recebidas = 190 nas rotas + 12 fora + 3 não lidas + 2 repetidas".
+    recebidas: tudo o que veio nos PDFs de intimações
+    nas rotas: entraram no cálculo (antes dele aparece "localizadas")
+    localizadas depois do cálculo: ainda não estão nas rotas; recalcule
+    fora: descartadas, em zona de risco ou ainda na revisão
+    não lidas: ainda sem endereço (incluindo as que vão separadas)
+    repetidas: código de rastreio que já tinha entrado
+- O PDF das intimações das rotas fica travado enquanto houver não lida sem resolver (endereço, "Descartar"
+  ou "Vai separada"), ou se a lista mudou depois do cálculo: recalcule ou desfaça a mudança.
+- "Intimações fora das rotas (PDF, nova aba)" nunca trava. As não lidas pendentes saem no grupo "NÃO LIDAS".
+- Para proteger o código de barras, o número não é impresso no envelope quando há texto, imagem ou desenho
+  no lugar dele, ou quando o app não consegue verificar. A tela avisa quais páginas saem sem número.
 
 ISOLAMENTO
 - Nenhuma conexão sai deste computador enquanto o app está aberto.

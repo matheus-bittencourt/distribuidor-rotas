@@ -22,9 +22,13 @@ class Stop:
     src: int = 0            # de qual arquivo enviado veio (posição na lista de envio)
     file: str = ""          # nome desse arquivo
     cep: str = ""           # CEP citado na lista (8 algarismos), usado pelo mapa offline
+    city: str = ""          # cidade fora de Porto Alegre citada no endereço: nunca é procurada no mapa
     note: str = ""          # aviso para conferir a posição (ex.: rua deduzida pelo CEP)
     risk: str = ""          # zona de risco que pegou esta entrega (riskzones.py)
     risk_pick: str = ""     # decisão da revisão, só para o dia: "incluir" | "excluir"
+    unread: bool = False    # intimação que não pôde ser lida: entra na revisão sem endereço
+    apart: bool = False     # não lida marcada como "Vai separada"
+    before_discard: tuple | None = None   # como estava antes do descarte, para o desfazer (não vai para a tela)
 
     def __post_init__(self):
         if not self.src_query:
@@ -35,9 +39,14 @@ class Stop:
             "id": self.id, "name": self.name, "address": self.address, "code": self.code, "file": self.file,
             "status": self.status, "lat": self.lat, "lon": self.lon,
             "precision": self.precision, "reason": self.reason, "zone": self.zone, "note": self.note,
-            "risk": self.risk, "risk_pick": self.risk_pick,
+            "risk": self.risk, "risk_pick": self.risk_pick, "unread": self.unread, "apart": self.apart,
             "pages": [p + 1 for p in self.pages],  # numeração do PDF original, começando em 1
         }
+
+
+def pending_unread(s: Stop) -> bool:
+    """Intimação não lida que ainda espera o operador (sem endereço localizado nem descarte)."""
+    return s.unread and s.status == "revisar" and s.lat is None
 
 
 @dataclass
@@ -57,4 +66,6 @@ class ExtractReport:
     masked: dict[str, int] = field(default_factory=dict)
     dropped_columns: list[str] = field(default_factory=list)
     skipped_lines: int = 0
+    duplicates: int = 0                   # linhas com código de rastreio repetido dentro do arquivo
+    blank_pages: int = 0                  # páginas do PDF sem texto, imagem ou desenho
     notes: list[str] = field(default_factory=list)

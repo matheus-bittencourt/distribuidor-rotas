@@ -177,7 +177,8 @@ def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lamb
                   geocoder=None, retry: bool = False) -> None:
     """Preenche lat/lon/status das paradas 'pendente' (e 'revisar' se retry). Consultas iguais rodam uma vez."""
     geocoder = geocoder or make_geocoder()
-    pending = [s for s in stops if s.status == "pendente" or (retry and s.status == "revisar")]
+    # sem consulta (intimação não lida ainda sem endereço) ou com endereço de outra cidade não há o que procurar
+    pending = [s for s in stops if s.query and not s.city and (s.status == "pendente" or (retry and s.status == "revisar"))]
     remembered = 0
     if addrmemory.enabled():     # endereços que o operador já corrigiu em outro dia (opcional)
         rest = []
