@@ -29,7 +29,7 @@ class Job:
     n_files: int = 1              # quantos arquivos vieram no envio
     files: list[dict] = field(default_factory=list)   # resultado por arquivo (nome, entregas, duplicadas, erro)
     parts: list[tuple[str, ExtractReport]] = field(default_factory=list)   # relatório de leitura de cada arquivo
-    codes: set[str] = field(default_factory=set)      # códigos de rastreio já vistos (repetidos entre arquivos saem)
+    codes: dict[str, Stop] = field(default_factory=dict)   # entrega de cada código já visto (repetidos entre arquivos saem)
     # Conta das intimações (só PDF de intimações), somada por arquivo antes de qualquer eliminação.
     received: int = 0
     repeated: int = 0

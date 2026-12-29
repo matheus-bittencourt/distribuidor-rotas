@@ -291,27 +291,32 @@ def basemap():
 # ------------------------------------------------------------------ ingestão
 
 def _add_file(job: jobs.Job, idx: int, filename: str, data: bytes, stops: list, rep) -> None:
-    """Junta as entregas de um arquivo às do job: renumera, marca a origem e tira código de rastreio já visto."""
-    dup = 0
-    kept = 0
+    """Junta as entregas de um arquivo às do job: renumera, marca a origem e tira código de rastreio já visto.
+    A intimação que já tinha vindo sem páginas (numa planilha) continua uma entrega só e ganha as páginas do PDF."""
+    dup = kept = joined = 0
     if any(s.pages for s in stops):     # PDF de intimações: conta tudo o que veio, antes de tirar repetidas
         job.received += len(stops) + rep.duplicates
         job.repeated += rep.duplicates
     for s in stops:
         # não lida nunca sai como repetida, nem faz outra sair: o código é a única coisa que se sabe dela
         if s.code and not s.unread:
-            if s.code in job.codes:
+            seen = job.codes.get(s.code)
+            if seen and s.pages and not seen.pages:    # endereço, posição e decisões que ela já tinha ficam
+                seen.pages, seen.src, seen.file = s.pages, idx, filename
+                joined += 1
+                continue
+            if seen:
                 dup += 1
                 job.repeated += bool(s.pages)
                 continue
-            job.codes.add(s.code)
+            job.codes[s.code] = s
         s.id, s.src, s.file = len(job.stops), idx, filename
         job.stops.append(s)
         kept += 1
     if any(s.pages for s in job.stops if s.src == idx):
         job.sources[idx] = data     # PDF de intimações: o original fica para o PDF de cada entregador
     job.parts.append((filename, rep))
-    job.files.append({"name": filename, "stops": kept, "rows_read": rep.rows_read, "duplicates": dup,
+    job.files.append({"name": filename, "stops": kept, "rows_read": rep.rows_read, "duplicates": dup, "joined": joined,
                       "method": rep.method, "error": ""})
 
 
@@ -337,6 +342,11 @@ def _combined_report(job: jobs.Job) -> ExtractReport:
         elif f["duplicates"]:
             out.notes.append(f"{f['name']}: {f['duplicates']} entrega(s) com código de rastreio já presente em "
                              "arquivo anterior foram ignoradas.")
+        if f["joined"]:
+            n = f["joined"]
+            out.notes.append(f"{f['name']}: {n} {'intimações já estavam' if n > 1 else 'intimação já estava'} em arquivo "
+                             f"anterior, sem páginas: ficou só uma entrega{' de cada' if n > 1 else ''}, com as páginas "
+                             "deste PDF.")
     out.method = "+".join(sorted(methods)) or "nenhum"
     return out
 
@@ -370,7 +380,8 @@ def _ingest(job: jobs.Job, mapping: dict | None = None) -> None:
                 if not multi:
                     raise
                 # um arquivo ruim não derruba os outros, mas o aviso fica visível no relatório
-                job.files.append({"name": filename, "stops": 0, "rows_read": 0, "duplicates": 0, "method": "", "error": str(exc)})
+                job.files.append({"name": filename, "stops": 0, "rows_read": 0, "duplicates": 0, "joined": 0,
+                                  "method": "", "error": str(exc)})
                 job.queue.pop(0)
                 mapping = None
                 continue
@@ -480,7 +491,7 @@ def _divider(text: str):
 
 def _tally(job: jobs.Job) -> dict | None:
     """Conta das intimações: recebidas = nas rotas + depois do cálculo + fora + não lidas + repetidas.
-    Só entram as entregas de PDF de intimações; uma planilha enviada junto fica de fora da conta."""
+    Só entram as entregas de PDF de intimações; da planilha enviada junto, só o que também está no PDF."""
     if not job.received:
         return None
     notices = [s for s in job.stops if s.pages]

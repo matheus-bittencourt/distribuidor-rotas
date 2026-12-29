@@ -467,7 +467,8 @@ function filesList(files) {
   return el("ul", { class: "files" }, ...files.map((f) => el("li", { class: f.error ? "bad" : "" },
     el("strong", {}, f.name), " · ",
     f.error ? `não lido: ${f.error}`
-      : `${f.stops} entrega${f.stops === 1 ? "" : "s"}${f.duplicates ? ` (${f.duplicates} repetida${f.duplicates === 1 ? "" : "s"} de outro arquivo, ignorada${f.duplicates === 1 ? "" : "s"})` : ""}`)));
+      : `${f.stops} entrega${f.stops === 1 ? "" : "s"}${f.duplicates ? ` (${f.duplicates} repetida${f.duplicates === 1 ? "" : "s"} de outro arquivo, ignorada${f.duplicates === 1 ? "" : "s"})` : ""}`
+        + (f.joined ? ` (${f.joined} já ${f.joined === 1 ? "estava" : "estavam"} em outro arquivo: só as páginas foram juntadas)` : ""))));
 }
 
 function renderIngest(j) {

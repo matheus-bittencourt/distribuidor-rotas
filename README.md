@@ -89,7 +89,8 @@ Rua y, 543;Alberto Jota;BR00123POA
   dados) e nos dias seguintes é reconhecido sozinho.
 - **Vários arquivos de uma vez** (até 20, 500 MB cada e 2 GB no total; escolha ou arraste todos): viram uma
   lista só, com a origem de cada entrega. Código de rastreio repetido entre arquivos entra uma vez só
-  (a tela mostra quantas foram ignoradas por arquivo; entregas sem código não são comparadas). Pode misturar
+  (a tela mostra quantas foram ignoradas por arquivo; entregas sem código não são comparadas). Se a planilha veio
+  antes do PDF de intimações, a entrega que está nos dois fica com o endereço da planilha e as páginas do PDF. Pode misturar
   formatos, e se um deles precisar do mapeamento de colunas a tela pergunta só por ele. Um arquivo que não
   puder ser lido não derruba os outros: fica marcado em vermelho e nas notas, porque as entregas dele não
   entram na lista. Com PDFs de intimações, o PDF de cada entregador junta as páginas de cada PDF de origem.
@@ -108,7 +109,7 @@ conta como em branco.
   **Descartar** ou marque **Vai separada** (você a entrega à parte; **Desfazer: vai separada** volta atrás).
 - **Conta**, no relatório da leitura e no resumo das rotas (parcela zero não aparece):
   `207 recebidas = 190 nas rotas + 12 fora + 3 não lidas + 2 repetidas`.
-  - **recebidas:** tudo o que veio dos PDFs de intimações (planilha enviada junto não entra);
+  - **recebidas:** tudo o que veio dos PDFs de intimações (da planilha enviada junto, só entra o que também está no PDF);
   - **nas rotas:** entraram no cálculo (antes dele, aparece **localizadas**);
   - **localizadas depois do cálculo:** ainda não estão nas rotas; recalcule;
   - **fora:** descartadas, em zona de risco ou ainda na revisão;

@@ -110,12 +110,80 @@ def test_nao_lida_nunca_sai_como_repetida(monkeypatch):
     assert (t["received"], t["routes"], t["unread"], t["repeated"]) == (4, 1, 2, 1)
 
 
-def test_intimacao_repetida_de_planilha_conta_como_repetida(monkeypatch):
+def _planilha_e_pdf(monkeypatch, *rows, primeiro="planilha"):
     data = _blank_pdf(len(PAGES), 100)
-    jid = _enviar_arquivos(monkeypatch, [_planilha("Rua dos Andradas, 100;Ana;AB000000000001BR"),
-                                         ("int.pdf", data, "application/pdf")], {data: PAGES})
+    files = [_planilha(*rows), ("int.pdf", data, "application/pdf")]
+    return _enviar_arquivos(monkeypatch, files if primeiro == "planilha" else files[::-1], {data: PAGES})
+
+
+def _arquivos(jid):
+    return {f["name"]: (f["stops"], f["joined"], f["duplicates"]) for f in client.get(f"/api/jobs/{jid}").json()["files"]}
+
+
+def _larguras(jid, q=""):
+    """Páginas do PDF gerado: nos PDFs de `_blank_pdf` a largura diz qual é a página de origem."""
+    r = _pdf(jid, q)
+    assert r.status_code == 200, r.text
+    return sorted(int(p.mediabox.width) for p in PdfReader(io.BytesIO(r.content)).pages)
+
+
+def test_intimacao_que_ja_estava_na_planilha_junta_as_paginas(monkeypatch):
+    jid = _planilha_e_pdf(monkeypatch, "Rua dos Andradas, 100;Ana;AB000000000001BR")
+    t, job = _tally(jid), jobs.get(jid)
+    assert (t["received"], t["routes"], t["repeated"]) == (3, 3, 0) and len(job.stops) == 3
+    s = job.stops[0]
+    assert (s.name, s.address) == ("Ana", "Rua dos Andradas, 100")        # vale o que a planilha dizia
+    assert (s.pages, s.src, s.file) == ([0, 1], 1, "int.pdf")
+    assert _arquivos(jid) == {"l.csv": (1, 0, 0), "int.pdf": (2, 1, 0)}
+    notes = job.report.notes
+    assert any(n.startswith("int.pdf: 1 intimação já estava") for n in notes) and not any("ignoradas" in n for n in notes)
+    _solve(jid, [], drivers=[{"label": "Ana"}])
+    assert _larguras(jid) == [100, 101, 102, 103, 104, 105] and _tally(jid)["routes"] == 3
+
+
+def test_todos_os_codigos_ja_estavam_na_planilha(monkeypatch):
+    jid = _planilha_e_pdf(monkeypatch, *(f"Rua dos Andradas, {n}00;Ana;AB00000000000{n}BR" for n in (1, 2, 3)))
     t = _tally(jid)
-    assert (t["received"], t["routes"], t["repeated"]) == (3, 2, 1)
+    assert (t["received"], t["routes"], t["repeated"]) == (3, 3, 0) and len(jobs.get(jid).stops) == 3
+    assert _arquivos(jid) == {"l.csv": (3, 0, 0), "int.pdf": (0, 3, 0)}
+    _solve(jid, [], drivers=[{"label": "Ana"}])
+    assert _larguras(jid) == [100, 101, 102, 103, 104, 105]
+
+
+def test_pdf_antes_da_planilha_continua_com_a_linha_repetida(monkeypatch):
+    jid = _planilha_e_pdf(monkeypatch, "Rua dos Andradas, 100;Ana;AB000000000001BR", primeiro="pdf")
+    t = _tally(jid)
+    assert (t["received"], t["routes"], t["repeated"]) == (3, 3, 0) and len(jobs.get(jid).stops) == 3
+    assert _arquivos(jid) == {"int.pdf": (3, 0, 0), "l.csv": (0, 0, 1)}
+    assert jobs.get(jid).stops[0].name == "FULANA DE TAL COMERCIO LTDA"
+
+
+def test_segundo_pdf_com_o_mesmo_codigo_continua_repetido(monkeypatch):
+    a, b = _blank_pdf(6, 100), _blank_pdf(2, 300)
+    jid = _enviar_arquivos(monkeypatch, [_planilha("Rua dos Andradas, 100;Ana;AB000000000001BR"),
+                                         ("a.pdf", a, "application/pdf"), ("b.pdf", b, "application/pdf")],
+                           {a: PAGES, b: PAGES[:2]})
+    t = _tally(jid)
+    assert (t["received"], t["routes"], t["repeated"]) == (4, 3, 1)
+    assert jobs.get(jid).stops[0].file == "a.pdf" and list(jobs.get(jid).sources) == [1]
+
+
+def test_juntar_paginas_mantem_a_posicao_ja_corrigida():
+    job = jobs.Job(n_files=2)
+    feita = models.Stop(id=0, name="Ana", address="Rua Exemplo, 10", query="Rua Exemplo, 10", code="AB1", status="ok",
+                        lat=-30.03, lon=-51.2, precision="manual")
+    main._add_file(job, 0, "l.csv", b"", [feita], models.ExtractReport())
+    nova = models.Stop(id=0, name="ANA", address="RUA OUTRA, 5", query="RUA OUTRA, 5", code="AB1", pages=[4, 5])
+    main._add_file(job, 1, "int.pdf", b"%PDF", [nova], models.ExtractReport())
+    (s,) = job.stops
+    assert (s.address, s.status, s.lat, s.precision, s.pages, s.src) == ("Rua Exemplo, 10", "ok", -30.03, "manual", [4, 5], 1)
+    assert job.sources == {1: b"%PDF"} and (job.received, job.repeated) == (1, 0)
+
+
+def test_descartada_que_ganha_paginas_sai_no_pdf_de_fora(monkeypatch):
+    jid = _planilha_e_pdf(monkeypatch, "Rua dos Andradas, 100;Ana;AB000000000001BR")
+    _patch(jid, 0, discard=True)
+    assert _tally(jid)["out"] == 1 and _larguras(jid, "?fora=1") == [100, 101]
 
 
 def test_vai_separada_so_vale_para_nao_lida_sem_posicao(monkeypatch):
