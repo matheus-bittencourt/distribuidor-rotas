@@ -1381,7 +1381,8 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
     `stop`, só as de uma entrega (para conferir o original na revisão); com `fora`, as das entregas que não entram
     nas rotas (descartadas, em zona de risco, sem resolver e não lidas). Com `numerar`, cada intimação de uma rota
     leva o número dela na janela do envelope. Cada rota começa pela capa dela (ver `cover`), e cada grupo das de fora,
-    pela folha separadora. Abre no navegador, que já oferece imprimir e salvar.
+    pela folha separadora. Fora do `stop`, intimação de páginas ímpares é seguida de uma em branco (impressão frente e
+    verso). Abre no navegador, que já oferece imprimir e salvar.
     O PDF das rotas é recusado (409) enquanto a conta das intimações não fecha (ver `_print_block`)."""
     from pypdf import PdfReader, PdfWriter
 
@@ -1442,6 +1443,10 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
             page = writer.add_page(readers[s.src].pages[p])
             if found and p == found[0]:
                 stamp.apply(page, found[1], *mark)
+        # frente e verso: intimação de páginas ímpares ganha um verso, para a próxima folha começar numa frente
+        if stop is None and len(s.pages) % 2:
+            last = writer.pages[-1].mediabox
+            writer.add_blank_page(width=last.width, height=last.height)
     if not writer.pages:
         raise HTTPException(404, "Nenhuma página para este entregador.")
     buf = io.BytesIO()

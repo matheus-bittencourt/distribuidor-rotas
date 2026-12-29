@@ -8,10 +8,10 @@ from pypdf.generic import ContentStream
 
 from app import cover, main
 from app import extract as ex
-from test_intimacoes import _intimacao
+from test_intimacoes import _blank_pdf, _intimacao
 from test_pedestrian import INSIDE, OUTSIDE, _job_with
 from test_pedestrian import _solve as _solve_com_pe
-from test_stamp import TUDO, client, pdf
+from test_stamp import AR, FRENTE, TUDO, client, pdf
 from test_zone_groups import _solve
 
 AGORA = "2026-12-29T08:15"
@@ -192,3 +192,77 @@ def test_entregador_a_pe_sem_nome():
     walker = next(d for d in res["drivers"] if d["mode"] == "pe")
     assert walker["courier"] == "" and walker["label"] == "A pé (Centro)" and walker["group"] == ""
     assert main._zone_name(walker) == "Centro (a pé)"
+
+
+# ------------------------------------------------------------------ frente e verso com intimações de 1 ou 3 páginas
+
+def _redividir(job, tamanhos):
+    """Dá a cada entrega, na ordem de `tamanhos`, essa quantidade de páginas seguidas de um PDF em que a largura
+    (100 + i) diz qual é a página. `tamanhos` é {id da entrega: páginas}."""
+    n = 0
+    for i, t in tamanhos.items():
+        job.stops[i].pages = list(range(n, n + t))
+        n += t
+    job.sources[0] = _blank_pdf(n)
+    job.slots.clear()
+
+
+def _impressas(job, i):
+    """Larguras de uma intimação no maço: as páginas dela e, se forem ímpares, o verso em branco do tamanho da última."""
+    w = [100 + p for p in job.stops[i].pages]
+    return w + w[-1:] * (len(w) % 2)
+
+
+def _larguras(jid, q=""):
+    r = client.get(f"/api/jobs/{jid}/paginas.pdf{q}")
+    assert r.status_code == 200, r.text
+    return [int(p.mediabox.width) for p in PdfReader(io.BytesIO(r.content)).pages]
+
+
+@pytest.mark.parametrize("primeira", [(1, 3, 1), (3, 1, 3)])
+def test_intimacao_impar_ganha_verso_em_branco_nas_rotas(monkeypatch, primeira):
+    jid = _job_pdf(monkeypatch, n=5)
+    res = _solve(jid, [], drivers=[{"label": "Ana"}, {"label": "Bia"}])
+    job = main._job(jid)
+    rotas = job.result["drivers"]
+    linhas = [r for d in rotas for r in d["stops"]]
+    assert len(linhas) == 5 and res["calculated_at"]
+    rotas[0]["stops"], rotas[1]["stops"] = linhas[:3], linhas[3:]     # ordem escolhida à mão
+    ids = [[x["id"] for r in d["stops"] for x in r["deliveries"]] for d in rotas]
+    _redividir(job, dict(zip(ids[0] + ids[1], (*primeira, 2, 1))))
+
+    macos = [[595, 595] + [w for i in grupo for w in _impressas(job, i)] for grupo in ids]
+    assert _larguras(jid) == macos[0] + macos[1]
+    assert len(macos[0]) % 2 == 0      # a capa da segunda rota cai numa frente
+    for k in (0, 1):
+        assert _larguras(jid, f"?driver={rotas[k]['index']}") == macos[k]
+        assert _larguras(jid, f"?driver={rotas[k]['index']}&numerar=0") == macos[k]
+    uma = ids[0][primeira.index(1)]
+    assert _larguras(jid, f"?stop={uma}") == [100 + job.stops[uma].pages[0]]     # "ver no PDF": sem verso
+
+
+def test_intimacao_impar_ganha_verso_em_branco_no_pdf_de_fora(monkeypatch):
+    jid = _job_pdf(monkeypatch, n=5)
+    job = main._job(jid)
+    for s, status in zip(job.stops, ["descartado"] * 3 + ["revisar"] * 2):
+        s.status = status
+    _redividir(job, {0: 2, 1: 1, 2: 3, 3: 1, 4: 2})
+    folha = [595, 595]
+    assert _larguras(jid, "?fora=1") == (folha + [w for i in (0, 1, 2) for w in _impressas(job, i)]
+                                         + folha + [w for i in (3, 4) for w in _impressas(job, i)])
+    assert _larguras(jid, "?stop=1") == [102]
+
+
+def test_carimbo_na_pagina_certa_depois_de_um_verso_em_branco(monkeypatch):
+    jid = _job_pdf(monkeypatch, n=2)
+    _solve(jid, [], drivers=[{"label": "Ana"}])
+    job = main._job(jid)
+    ids = [x["id"] for r in job.result["drivers"][0]["stops"] for x in r["deliveries"]]
+    job.stops[ids[0]].pages, job.stops[ids[1]].pages = [0], [1, 2]
+    job.sources[0] = pdf([AR, FRENTE, AR])
+    job.slots.clear()
+    paginas = _textos_do_pdf(jid)
+    assert len(paginas) == 6 and paginas[3] == ""
+    assert ["ROTA A  1/2" in t for t in paginas] == [False, False, True, False, False, False]
+    assert ["ROTA A  2/2" in t for t in paginas] == [False, False, False, False, False, True]
+    assert "DEVEDOR" in paginas[4]
