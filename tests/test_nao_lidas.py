@@ -502,3 +502,51 @@ def test_paginas_em_branco_com_dois_pdfs_dizem_o_arquivo(monkeypatch):
                            {a: [*PAGES[:2], ""], b: PAGES[2:4]})
     notes = client.get(f"/api/jobs/{jid}").json()["report"]["notes"]
     assert [n for n in notes if "em branco" in n] == ["a.pdf: 1 página em branco (p. 3)."]
+
+
+# ------------------------------------------------------------------ recálculo no meio de um pedido
+
+def _recalcula_depois_da_primeira_leitura(jid):
+    """O resultado some logo depois de ser lido uma vez, como quando um recálculo começa no meio do pedido."""
+    job = jobs.get(jid)
+    guardado, lido = job.result, []
+
+    class Recalculando(jobs.Job):
+        @property
+        def result(self):
+            lido.append(1)
+            return guardado if len(lido) == 1 else None
+
+        @result.setter
+        def result(self, _valor):
+            pass
+
+    job.__class__ = Recalculando
+
+
+@pytest.mark.parametrize("metodo, rota, corpo, esperado", [
+    ("GET", "paginas.pdf", None, 409),            # não dá para saber se o que seria impresso ainda vale
+    ("GET", "export.csv", None, 200),
+    ("GET", "result", None, 200),
+    ("POST", "km", {}, 200),
+    ("POST", "quem", {"driver": 0, "name": "Ana"}, 400),      # a rota já tem entregador na lista
+    ("POST", "move", {"stop": 0, "to": 1}, 409),
+])
+def test_recalculo_no_meio_do_pedido_nao_da_erro_interno(monkeypatch, tmp_path, metodo, rota, corpo, esperado):
+    monkeypatch.setattr(main.kmlog, "PATH", tmp_path / "km.json")
+    jid = _calculado(monkeypatch, PAGES)
+    _recalcula_depois_da_primeira_leitura(jid)
+    r = client.request(metodo, f"/api/jobs/{jid}/{rota}", json=corpo)
+    assert r.status_code == esperado, r.text
+    if rota == "result":
+        assert r.json()["drivers"]
+
+
+def test_recalculo_durante_a_conferencia_da_trava_nao_imprime(monkeypatch):
+    jid = _calculado(monkeypatch, PAGES)
+
+    def confere(job):
+        job.result = None
+    monkeypatch.setattr(main, "_print_block", confere)
+    r = _pdf(jid)
+    assert r.status_code == 409 and r.json()["detail"] == "Resultado ainda não disponível."

@@ -441,6 +441,13 @@ function lockText(b) {
   if (b.reason === "lista_mudou") return "A lista mudou: recalcule para imprimir";
   return `Resolva ${b.n} ${b.n > 1 ? "intimações não lidas" : "intimação não lida"} para imprimir`;
 }
+// Envelopes que saem sem número: as páginas do PDF original (de cada um, quando há mais de um).
+function unstampedText(groups) {
+  const n = groups.reduce((t, g) => t + g.pages.length, 0);
+  const list = (g) => `${g.file ? `${g.file}: ` : ""}${g.pages.slice(0, 30).join(", ")}${g.pages.length > 30 ? "…" : ""}`;
+  return `${n} ${n > 1 ? "intimações vão sair" : "intimação vai sair"} sem número no envelope: há texto, imagem ou desenho no lugar dele, `
+    + `ou não foi possível conferir. Página${n > 1 ? "s" : ""} do PDF original: ${groups.map(list).join("; ")}.`;
+}
 function paintPrintLock() {
   const block = state.printBlock;
   document.querySelectorAll("a[data-pdf]").forEach((a) => {
@@ -1222,8 +1229,7 @@ function renderResult(r, opts = {}) {
       `Rotas ${outside ? "livres " : ""}${verdictWord}` + (kmOut ? `, mas o km passou da margem de ±${Math.round(kt * 100)}%` : "") +
       `. Diferença entre a menor e a maior: entregas ${spreads.entregas}% · tempo ${spreads.tempo}% · km ${spreads.km}%.`)] : []),
     ...(eq.length > 1 && worst > 15 ? [outliers(eq, spreads, kt, usedPreset)] : []),
-    ...(r.stamp_failed?.length ? [el("p", { class: "alert-line" }, icon("alert"), " ",
-      `${r.stamp_failed.length} ${r.stamp_failed.length > 1 ? "intimações vão sair" : "intimação vai sair"} sem número no envelope (não achei espaço livre ao lado do destinatário). Página${r.stamp_failed.length > 1 ? "s" : ""} do PDF original: ${r.stamp_failed.slice(0, 30).join(", ")}${r.stamp_failed.length > 30 ? "…" : ""}.`)] : []),
+    ...(r.stamp_failed?.length ? [el("p", { class: "alert-line" }, icon("alert"), " ", unstampedText(r.stamp_failed))] : []),
     el("p", { class: "alert-line", id: "summary-out", hidden: "" }),
     ...(r.risk?.areas ? [el("p", { class: "hint" }, r.risk.avoided
       ? "O km foi calculado desviando das zonas de risco desenhadas. O link do Google Maps pode passar por elas."

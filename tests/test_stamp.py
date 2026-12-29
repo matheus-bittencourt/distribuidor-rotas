@@ -13,6 +13,7 @@ from pypdf.generic import (ArrayObject, ContentStream, DecodedStreamObject, Dict
 from app import extract as ex
 from app import main, pageink, stamp
 from test_intimacoes import PAGES
+from test_multi_files import _send, _wait
 from test_pageink import _dict, formulario, imagem, stream, xobjects
 from test_zone_groups import _solve
 
@@ -303,7 +304,17 @@ def test_pagina_sem_bloco_aparece_como_nao_carimbada(monkeypatch):
     job = main._job(jid)
     job.sources[0] = pdf([FRENTE] * len(PAGES))
     res = _solve(jid, [], drivers=[{"label": "Ana"}])
-    assert res["stamp_failed"] == sorted(s.pages[0] + 1 for s in job.stops)
+    assert res["stamp_failed"] == [{"file": "", "pages": sorted(s.pages[0] + 1 for s in job.stops)}]
+
+
+def test_nao_carimbadas_de_dois_pdfs_dizem_o_arquivo(monkeypatch):
+    a, b = pdf([FRENTE] * 4), pdf([FRENTE] * 2)
+    texts = {a: PAGES[:4], b: PAGES[4:]}
+    monkeypatch.setattr(ex, "_read_pdf_pages", lambda data: texts[data])
+    jid = _send(("a.pdf", a, "application/pdf"), ("b.pdf", b, "application/pdf"))
+    _wait(jid)
+    res = _solve(jid, [], drivers=[{"label": "Ana"}])
+    assert res["stamp_failed"] == [{"file": "a.pdf", "pages": [1, 3]}, {"file": "b.pdf", "pages": [1]}]
 
 
 def test_nome_do_carimbo():

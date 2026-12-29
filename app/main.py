@@ -1127,10 +1127,15 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 "visits": int((labels == zi).sum()), "deliveries": sum(m["deliveries"] for m in members),
                 "near_border": near[zi], "warning": warn,
             })
-        failed = []                      # intimações em que não há onde pôr o número
+        failed = []                      # páginas sem lugar para o número, por PDF (com o nome, se há mais de um)
         if job.sources:
             job.message, readers = "Procurando o lugar do número nas intimações", {}
-            failed = sorted(s.pages[0] + 1 for s in ok if s.pages and s.src in job.sources and _slot(job, s, readers) is None)
+            missing: dict[int, list] = {}
+            for s in ok:
+                if s.pages and s.src in job.sources and _slot(job, s, readers) is None:
+                    missing.setdefault(s.src, []).append(s)
+            failed = [{"file": group[0].file if len(job.sources) > 1 else "", "pages": sorted(s.pages[0] + 1 for s in group)}
+                      for _, group in sorted(missing.items())]
         job.routed = routed
         job.result = {
             "depot": {"lat": depot[0], "lon": depot[1], "address": req.depot.address or ""},
@@ -1154,6 +1159,8 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             """Passa uma parada (e as entregas do mesmo ponto) de uma rota de moto para outra e reordena só essas duas.
             Com preview=True só devolve antes e depois; a mesma conta é reaproveitada se logo em seguida vier a aplicação."""
             res_ = job.result
+            if res_ is None:
+                raise HTTPException(409, "Calcule as rotas antes de mover paradas.")
             by_idx = {d["index"]: d for d in res_["drivers"]}
             vi = next((j for j, v in enumerate(visits) if any(x.id == stop_id for x in v)), None)
             if vi is None:
@@ -1242,10 +1249,11 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
 def move_stop(job_id: str, body: MoveIn):
     """Mover uma parada de um entregador de moto para outro, antes de enviar as rotas (preview=True mostra o antes e depois)."""
     job = _job(job_id)
-    if job.state != "pronto" or job.result is None or job.mover is None:
+    mover = job.mover            # lido uma vez: um recálculo pode começar no meio do pedido
+    if job.state != "pronto" or job.result is None or mover is None:
         raise HTTPException(409, "Calcule as rotas antes de mover paradas.")
     with job.lock:
-        return job.mover(body.stop, body.to, body.preview)
+        return mover(body.stop, body.to, body.preview)
 
 
 @app.post("/api/jobs/{job_id}/solve")
@@ -1267,9 +1275,10 @@ def start_solve(job_id: str, req: SolveIn):
 @app.get("/api/jobs/{job_id}/result")
 def result(job_id: str):
     job = _job(job_id)
-    if job.result is None:
+    found = job.result
+    if found is None:
         raise HTTPException(409, "Resultado ainda não disponível.")
-    return job.result
+    return found
 
 
 # ------------------------------------------------------------------ histórico de km por entregador
@@ -1317,9 +1326,10 @@ def _km_date(value: str | None) -> str | None:
 def km_register(job_id: str, body: KmDayIn):
     job = _job(job_id)
     with job.lock:
-        if job.result is None or job.state != "pronto":
+        found = job.result
+        if found is None or job.state != "pronto":
             raise HTTPException(409, "Calcule as rotas antes de registrar o dia.")
-        rows, skipped = _km_rows(job.result)
+        rows, skipped = _km_rows(found)
     date = _km_date(body.date) or datetime.date.today().isoformat()
     saved_at = datetime.datetime.now().isoformat(timespec="seconds")
     try:
@@ -1368,10 +1378,11 @@ def km_clear():
 def set_courier(job_id: str, body: WhoIn):
     """"Quem leva?": dá nome a uma rota calculada sem entregador, sem recalcular. O número no envelope continua o da zona."""
     job = _job(job_id)
-    if job.state != "pronto" or job.result is None:
+    found = job.result
+    if job.state != "pronto" or found is None:
         raise HTTPException(409, "Calcule as rotas antes de dizer quem leva.")
     with job.lock:
-        d = next((d for d in job.result["drivers"] if d["index"] == body.driver), None)
+        d = next((d for d in found["drivers"] if d["index"] == body.driver), None)
         if d is None:
             raise HTTPException(404, "Rota não encontrada.")
         if not d.get("assignable"):
@@ -1415,12 +1426,13 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
             dividers = {g[0]: f"{label} ({len(g)})" for label, g in groups}
         ids = [i for _, g in groups for i in g]
     else:
-        if job.result is None:
-            raise HTTPException(409, "Resultado ainda não disponível.")
-        block = _print_block(job)
+        found = job.result
+        block = _print_block(job) if found is not None else None
         if block:
             raise HTTPException(409, _block_message(block))
-        drivers = [d for d in job.result["drivers"] if driver is None or d["index"] == driver]
+        if found is None or job.result is not found:     # recálculo no meio da conferência: ela não vale para este
+            raise HTTPException(409, "Resultado ainda não disponível.")
+        drivers = [d for d in found["drivers"] if driver is None or d["index"] == driver]
         if not drivers:
             raise HTTPException(404, "Entregador não encontrado.")
         ids = [x["id"] for d in drivers for r in d["stops"] for x in r["deliveries"]]
@@ -1455,13 +1467,14 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
 @app.get("/api/jobs/{job_id}/export.csv")
 def export_csv(job_id: str, driver: int | None = None):
     job = _job(job_id)
-    if job.result is None:
+    found = job.result
+    if found is None:
         raise HTTPException(409, "Resultado ainda não disponível.")
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["entregador", "ordem", "nome", "endereco", "codigo_rastreio", "zona", "latitude", "longitude",
                 "chegada_estimada_min", "distancia_trecho_km", "numero"])
-    for d in job.result["drivers"]:
+    for d in found["drivers"]:
         if driver is not None and d["index"] != driver:
             continue
         for r in d["stops"]:
