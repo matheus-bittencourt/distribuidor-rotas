@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { job: null, cfg: null, map: null, routes: [], okCount: 0, result: null, texts: [], sent: [], printed: [], reprint: [], timers: {}, fromPrefs: false };
+const state = { job: null, cfg: null, map: null, routes: [], okCount: 0, result: null, texts: [], sent: [], printed: [], reprint: [], round: 0, timers: {}, fromPrefs: false };
 const NS = "http://www.w3.org/2000/svg";
 const PREF_KEY = "distribuidor.prefs.v1";
 const JOB_KEY = "distribuidor.job.v1";   // só o id do processamento, para sobreviver a um recarregamento da página
@@ -356,7 +356,11 @@ async function restore(id) {
     if (j.state === "lendo" || j.state === "geocodificando") return pollIngest();
     if (j.state === "erro") { setStatus("s1status", j.error, "err"); return; }
     renderIngest(j);
-    if (j.state === "calculando") return awaitResult();
+    if (j.state === "calculando") {
+      // a lista já voltou: cálculo que falha aparece onde sempre aparece, e não como falha ao recuperar
+      try { return await awaitResult(); }
+      catch (e) { if (!e.calculation) throw e; setStatus("s2status", e.message, "err"); announce(e.message); return; }
+    }
     if (j.state === "pronto") renderResult(await fetchResult());
   } catch (e) {
     if (e.status === 404) { clearSession(); state.job = null; setHasJob(false); show("wipe", false); return; }
@@ -402,7 +406,7 @@ function setHasJob(on) {
   placeGuide();
 }
 function resetPanels() {
-  state.result = null; state.sent = []; state.printed = []; state.reprint = []; state.tally = state.printBlock = null; document.body.classList.remove("has-result"); placeGuide();
+  state.result = null; state.sent = []; state.printed = []; state.reprint = []; newRound(); state.tally = state.printBlock = null; document.body.classList.remove("has-result"); placeGuide();
   ["review-card", "left-out", "s2", "s3", "map-card"].forEach((i) => show(i, false));
   show("s1report", false); state.lastDiscard = null; $("empty-busy").hidden = true; setStatus("s2status", ""); setStep(1);
 }
@@ -804,8 +808,11 @@ function updatePlan() {
       + (idle ? ` Mais entregadores que entregas: ${idle} ficaria${idle > 1 ? "m" : ""} sem rota.` : "");
   $("plan").classList.toggle("warn", !!idle);
   if (typeof Z !== "undefined" && Z.list.length && state.okCount && !Z.use) $("plan").textContent += " Sem as zonas salvas.";
-  if (!$("s3").hidden && isStale()) {
-    $("plan").textContent += " Você mudou a equipe, as zonas ou os ajustes: as rotas na tela são do cálculo anterior. Recalcule para valer.";
+  // sem as zonas, o cadastro ou as zonas de risco não dá para comparar: a tela diz isso, e não que está desatualizado
+  const unchecked = Z.failed || C.failed || R.failed;
+  if (!$("s3").hidden && (unchecked || isStale())) {
+    $("plan").textContent += unchecked ? " Não consegui conferir se as rotas estão atualizadas: recarregue a página."
+      : " Você mudou a equipe, as zonas ou os ajustes: as rotas na tela são do cálculo anterior. Recalcule para valer.";
     $("plan").classList.add("warn");
   }
   const bad = typeof zonesIncomplete === "function" ? zonesIncomplete() : [];
@@ -832,7 +839,7 @@ async function awaitResult() {
   for (;;) {
     await sleep(1500);
     const j = await api(`/api/jobs/${state.job}`);
-    if (j.state === "erro") throw new Error(j.error);
+    if (j.state === "erro") throw Object.assign(new Error(j.error), { calculation: true });
     if (j.state === "pronto") break;
   }
   renderResult(await fetchResult());
@@ -917,7 +924,7 @@ async function solve() {
     await post(`/api/jobs/${state.job}/solve`, solveBody());
     // o servidor aceitou: as marcas do resultado anterior não valem mais (recusado o pedido, continuam valendo), e o
     // retrato já fica guardado, para o aviso valer mesmo se a página recarregar durante o cálculo
-    saveCalc(snap); clearSent(); clearPrinted(); state.sent = []; state.printed = []; state.reprint = [];
+    saveCalc(snap); clearSent(); clearPrinted(); state.sent = []; state.printed = []; state.reprint = []; newRound();
     try {   // lembra com qual predefinição este cálculo foi feito (para o veredito e para um recarregamento)
       const m = JSON.parse(sessionStorage.getItem(PRESET_KEY) || "{}");
       m[state.job] = document.querySelector('input[name="preset"]:checked')?.value || "custom";
@@ -979,10 +986,10 @@ function whoForm(d) {
       else if (phone || crewKey(name) === crewKey(d.courier)) delete typed[name];   // apagado de propósito, ou o da lista
       savePhones(typed);
     }
-    const keep = state.sent.map((x) => ({ ...x })), r = await fetchResult(), { printed, reprint } = state, drafts = whoDrafts(d.route);
+    const r = await fetchResult(), drafts = whoDrafts(d.route);
     renderResult(r, { keepScroll: true });
-    Object.assign(state, { printed, reprint }); savePrinted(); refreshPrinted();   // o envelope leva o código da rota: as marcas ficam
     restoreDrafts(drafts);
+    const keep = state.sent.map((x) => ({ ...x }));
     // outra pessoa na rota: quem entrou não recebeu nada, então a rota dela volta para a fila de envio
     const swapped = crewKey(now.courier) !== crewKey(d.courier), at = state.result.drivers.findIndex((x) => x.index === d.index);
     const undone = swapped && !!(keep[at]?.rota || keep[at]?.links);
@@ -992,7 +999,7 @@ function whoForm(d) {
     if (unsent) $("sent-last").textContent = unsent;
     const cover = swapped && state.result.has_pages    // sem PDF não há capa nem envelope
       ? `Mudaram só a capa e a folha da rota ${now.route}. Os envelopes continuam valendo.` : "";
-    const sheet = swapped && !state.result.has_pages && [...printed, ...reprint].includes(now.route)
+    const sheet = swapped && !state.result.has_pages && [...state.printed, ...state.reprint].includes(now.route)
       ? `A folha da rota ${now.route} mudou: imprima de novo.` : "";
     const note = [cover, sheet, unsent].filter(Boolean).join(" ");
     const line = $(id)?.form.querySelector("p.hint");
@@ -1064,26 +1071,37 @@ function refreshSent(i) {
 const SENT_KEY = "distribuidor.copiados.v1";
 const PRESET_KEY = "distribuidor.predefinicao.v1";
 const resultSig = (r) => [state.job, r.deliveries, r.total_min, ...r.drivers.map((d) => d.stops[0]?.id ?? "")].join("|");
-function saveSent() { try { sessionStorage.setItem(SENT_KEY, JSON.stringify({ sig: state.sig, sent: state.sent })); } catch {} }
-function loadSent(r) {
+// Cada marca é guardada com o conteúdo que cada rota tinha quando foi feita (as entregas, na ordem). Ao redesenhar ou
+// recarregar, a rota que mudou perde a marca de envio, e a impressa passa a "imprimir de novo": vale para o "Mover
+// para…" mesmo que a leitura do resultado falhe ou a página recarregue no meio, sem regravar nada na hora de mover.
+const routeSig = (d) => d.stops.flatMap((s) => s.deliveries.map((x) => x.id)).join(",");
+const routeSigs = (r) => Object.fromEntries(r.drivers.map((d) => [d.route, routeSig(d)]));
+const changedSince = (mark, d) => mark?.routes?.[d.route] !== undefined && mark.routes[d.route] !== routeSig(d);
+function saveMark(key, data) { try { sessionStorage.setItem(key, JSON.stringify({ job: state.job, routes: routeSigs(state.result), ...data })); } catch {} }
+// Registro com `sig` e sem `routes` é o da versão anterior.
+function storedMark(key) {
   try {
-    const s = JSON.parse(sessionStorage.getItem(SENT_KEY));
-    if (s && s.sig === state.sig && s.sent.length === r.drivers.length) return s.sent;
+    const s = JSON.parse(sessionStorage.getItem(key));
+    if (s && (s.routes ? s.job === state.job : s.sig === state.sig)) return s;
   } catch {}
   return null;
+}
+function saveSent() { saveMark(SENT_KEY, { sent: state.sent }); }
+function loadSent(r, mark) {
+  if (!Array.isArray(mark?.sent) || mark.sent.length !== r.drivers.length) return null;
+  return r.drivers.map((d, i) => (changedSince(mark, d) ? { rota: false, links: false } : { rota: !!mark.sent[i]?.rota, links: !!mark.sent[i]?.links }));
 }
 function clearSent() { try { sessionStorage.removeItem(SENT_KEY); } catch {} }
 
 // ---- marcas de impressão, por código de rota (duas rotas podem ter o mesmo nome); mesma assinatura das de envio.
 // `printed`: aberta para impressão. `reprint`: mudou depois de aberta, e o papel antigo ainda existe.
 const PRINTED_KEY = "distribuidor.impressas.v1";
-function savePrinted() { try { sessionStorage.setItem(PRINTED_KEY, JSON.stringify({ sig: state.sig, printed: state.printed, reprint: state.reprint })); } catch {} }
-function loadPrinted() {
-  try {
-    const s = JSON.parse(sessionStorage.getItem(PRINTED_KEY));
-    if (s && s.sig === state.sig) return { printed: s.printed, reprint: s.reprint };
-  } catch {}
-  return { printed: [], reprint: [] };
+function savePrinted() { saveMark(PRINTED_KEY, { printed: state.printed, reprint: state.reprint }); }
+function loadPrinted(r, mark) {
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const changed = r.drivers.filter((d) => changedSince(mark, d)).map((d) => d.route), printed = list(mark?.printed);
+  return { printed: printed.filter((c) => !changed.includes(c)),
+    reprint: [...new Set([...list(mark?.reprint), ...printed.filter((c) => changed.includes(c))])] };
 }
 function clearPrinted() { try { sessionStorage.removeItem(PRINTED_KEY); } catch {} }
 function refreshPrinted() {
@@ -1093,8 +1111,13 @@ function refreshPrinted() {
     row.querySelector(".chip.printed").hidden = again || !state.printed.includes(code);
   });
 }
+// Rotas marcadas só pelo clique no PDF, antes de se saber se têm página nele.
+const tentative = new Set();
+// Outro cálculo ou outra lista: uma resposta pedida antes não muda mais nada.
+function newRound() { state.round++; tentative.clear(); }
 // `replaced`: rotas cujo papel antigo o novo substitui, e que deixam de esperar reimpressão.
 function markPrinted(codes, replaced = []) {
+  codes.forEach((c) => tentative.delete(c));
   state.printed = [...new Set([...state.printed, ...codes])];
   state.reprint = state.reprint.filter((c) => !replaced.includes(c));
   savePrinted(); refreshPrinted();
@@ -1104,21 +1127,35 @@ const pagedStops = async (job) => new Set((await api(`/api/jobs/${job}/stops`)).
 const routesWithPages = (drivers, paged) => drivers.filter((d) => d.stops.some((s) => s.deliveries.some((x) => paged.has(x.id)))).map((d) => d.route);
 // `query` é o data-pdf do link: "driver=N" (uma rota) ou "" (todas).
 async function markPdf(query) {
-  const job = state.job, only = new URLSearchParams(query).get("driver");
+  const job = state.job, round = state.round, only = new URLSearchParams(query).get("driver");
   const list = state.result.drivers.filter((d) => only === null || d.index === +only);
-  // sem resposta do servidor, marca todas como abertas e mantém o "imprimir de novo": melhor avisar a mais
-  let codes = list.map((d) => d.route), replaced = [];
-  try { codes = replaced = routesWithPages(list, await pagedStops(job)); } catch {}
-  if (state.job === job && state.result) markPrinted(codes, replaced);
+  const codes = list.map((d) => d.route), clicked = routeSigs(state.result);
+  // o clique já conta como aberta (o Recalcular pergunta por ela); a resposta do servidor só ajusta
+  codes.filter((c) => !state.printed.includes(c) && !state.reprint.includes(c)).forEach((c) => tentative.add(c));
+  state.printed = [...new Set([...state.printed, ...codes])];
+  savePrinted(); refreshPrinted();
+  let paged;
+  // sem resposta, ficam abertas e o "imprimir de novo" continua: melhor avisar a mais
+  try { paged = routesWithPages(list, await pagedStops(job)); } catch { codes.forEach((c) => tentative.delete(c)); return; }
+  if (state.round !== round || !state.result) return;
+  const none = codes.filter((c) => !paged.includes(c) && tentative.delete(c));   // sem página: não saiu papel dela
+  state.printed = state.printed.filter((c) => !none.includes(c));
+  state.reprint = state.reprint.filter((c) => !none.includes(c));
+  // rota que mudou depois do clique: o papel é o antigo, e o redesenho já a pôs em "imprimir de novo"
+  const now = routeSigs(state.result), same = paged.filter((c) => now[c] === clicked[c]);
+  markPrinted(same, same);
 }
 // A folha nova não substitui envelope antigo: só tira o "imprimir de novo" de rota sem nenhuma página no PDF.
 async function sheetPrinted(list) {
   markPrinted(list.map((d) => d.route));
-  const job = state.job, pending = list.filter((d) => state.reprint.includes(d.route));
+  const job = state.job, round = state.round, clicked = routeSigs(state.result);
+  const pending = list.filter((d) => state.reprint.includes(d.route));
   if (!pending.length) return;
   let paged = [];
   if (state.result.has_pages) { try { paged = routesWithPages(pending, await pagedStops(job)); } catch { return; } }
-  if (state.job === job && state.result) markPrinted([], pending.map((d) => d.route).filter((c) => !paged.includes(c)));
+  if (state.round !== round || !state.result) return;
+  const now = routeSigs(state.result);
+  markPrinted([], pending.map((d) => d.route).filter((c) => !paged.includes(c) && now[c] === clicked[c]));
 }
 function onPdfClick(e) {
   const a = e.target.closest?.("a[data-pdf]");
@@ -1394,10 +1431,12 @@ function renderResult(r, opts = {}) {
   $("csv-all").href = `/api/jobs/${state.job}/export.csv`;
   $("pdf-all").href = pdfHref(""); $("pdf-all").hidden = $("numerar-field").hidden = !r.has_pages;
   state.texts = dr.map((d) => ({ rota: routeText(d, r.depot.address), links: linksText(d) }));
+  // com um resultado já na tela (mover, "Quem leva?"), as marcas vêm dela; depois de recarregar, do navegador
+  const shown = state.result && { routes: routeSigs(state.result), sent: state.sent, printed: state.printed, reprint: state.reprint };
   state.result = r; state.sig = resultSig(r); state.lastCopy = null; state.phones = phoneByLabel();
-  const resumed = loadSent(r);
-  state.sent = resumed || dr.map(() => ({ rota: false, links: false }));
-  Object.assign(state, loadPrinted());
+  state.sent = loadSent(r, shown || storedMark(SENT_KEY)) || dr.map(() => ({ rota: false, links: false }));
+  Object.assign(state, loadPrinted(r, shown || storedMark(PRINTED_KEY)));
+  saveSent(); savePrinted();
   for (const [id, label] of [["copy-all-routes", "Copiar todas as rotas"], ["copy-all-links", "Copiar todos os links"]]) {
     const b = $(id); b.classList.remove("done"); b.replaceChildren(icon("copy"), " ", label);
   }
@@ -1503,21 +1542,20 @@ async function startMove(s, sel) {
   dlg.showModal(); $("move-go").focus();
 }
 async function commitMove({ pv, marked, from, dest }) {
-  const keep = state.sent.map((x) => ({ ...x }));
-  keep[pv.from] = { rota: false, links: false }; keep[pv.to] = { rota: false, links: false };
   try { await post(`/api/jobs/${state.job}/move`, { stop: pv.stop, to: pv.to, preview: false }); }
   catch (e) { $("sent-last").textContent = e.message; announce(e.message); return; }
-  // as marcas das outras rotas ficam, na assinatura nova do resultado
-  const moved = state.result.drivers.filter((x) => x.index === pv.from || x.index === pv.to).map((x) => x.route);
-  const paper = moved.filter((c) => state.printed.includes(c) || state.reprint.includes(c));
-  const printed = state.printed.filter((c) => !moved.includes(c)), reprint = [...new Set([...state.reprint, ...paper])];
-  const r = await fetchResult();
-  renderResult(r, { keepScroll: true });
-  state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
-  Object.assign(state, { printed, reprint }); savePrinted(); refreshPrinted();
+  let r;
+  try { r = await fetchResult(); }
+  catch {
+    const msg = "A mudança foi aplicada, mas não consegui ler o resultado: recarregue a página.";
+    $("sent-last").textContent = msg; announce(msg); return;
+  }
+  const drafts = whoDrafts();
+  renderResult(r, { keepScroll: true });   // as duas rotas mudaram: o redesenho ajusta as marcas delas
+  restoreDrafts(drafts);
   [pv.from, pv.to].forEach((k) => document.querySelector(`.driver[data-i="${k}"] .dtoggle`)?.click());
   $("sent-last").textContent = [`Parada movida da ${from} para a ${dest}. As duas rotas foram reordenadas${marked.length ? " e as marcas de envio delas foram desfeitas" : ""}.`,
-    reprintText(r.drivers.map((d) => d.route).filter((c) => reprint.includes(c)))].filter(Boolean).join(" ");
+    reprintText(r.drivers.map((d) => d.route).filter((c) => state.reprint.includes(c)))].filter(Boolean).join(" ");
   announce($("sent-last").textContent);
 }
 

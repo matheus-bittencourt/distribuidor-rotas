@@ -394,7 +394,7 @@ function zonesPayload() {
 
 async function zonesInit(oldCentro) {
   const fromServer = await zLoad();
-  Z.ready = fromServer;   // com a reserva do navegador os ajustes vêm incompletos: não dá para comparar
+  Z.ready = fromServer; Z.failed = !fromServer;   // com a reserva do navegador os ajustes vêm incompletos: não dá para comparar
   zonesLoaded();
   if (oldCentro && !Z.centro.start) { Z.centro.start = oldCentro; zSave(); }      // saída do Centro guardada pela versão anterior
   $("z-require").checked = Z.require;

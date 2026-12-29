@@ -21,8 +21,8 @@ function crewMsg(text, warn = false) {
 }
 
 async function crewLoad() {
-  try { C.list = (await api("/api/entregadores")).drivers || []; C.ready = true; }
-  catch (e) { C.list = []; crewMsg(`Não consegui ler os entregadores cadastrados (${e.message}).`, true); }
+  try { C.list = (await api("/api/entregadores")).drivers || []; C.ready = true; C.failed = false; }
+  catch (e) { C.list = []; C.failed = true; crewMsg(`Não consegui ler os entregadores cadastrados (${e.message}).`, true); }
   updatePlan();   // redesenha as listas e a contagem "saem de casa" com o cadastro e a escolha lembrada
 }
 
