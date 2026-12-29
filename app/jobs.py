@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from .config import SETTINGS
@@ -61,19 +62,29 @@ _JOBS: dict[str, Job] = {}
 _LOCK = threading.Lock()
 
 
-def _purge() -> None:
+@contextmanager
+def _locked():
+    """Trava o registro. Se algum job saiu, coleta o lixo já fora da trava: o job aponta para si mesmo
+    (`mover`), e sem a coleta os dados demoram a sair da memória. Quem tira um job anota o id na lista."""
+    removed: list[str] = []
+    with _LOCK:
+        yield removed
+    if removed:
+        gc.collect()
+
+
+def _purge(removed: list[str]) -> None:
     cutoff = time.time() - SETTINGS.job_ttl_minutes * 60
     expired = [j for j, job in _JOBS.items() if job.state not in BUSY and job.touched < cutoff]
     for jid in expired:
         _JOBS.pop(jid, None)
-    if expired:
-        gc.collect()   # o job aponta para si mesmo (`mover`): sem isto os dados demoram a sair da memória
+    removed += expired
 
 
 def purge() -> None:
     """Tira da memória os processamentos vencidos."""
-    with _LOCK:
-        _purge()
+    with _locked() as removed:
+        _purge(removed)
 
 
 def sweep_forever(stop: threading.Event, every: float = 300) -> None:
@@ -86,16 +97,16 @@ def sweep_forever(stop: threading.Event, every: float = 300) -> None:
 
 
 def create() -> Job:
-    with _LOCK:
-        _purge()
+    with _locked() as removed:
+        _purge(removed)
         job = Job()
         _JOBS[job.id] = job
         return job
 
 
 def get(job_id: str) -> Job | None:
-    with _LOCK:
-        _purge()                  # antes de renovar: o pedido não ressuscita um job vencido
+    with _locked() as removed:
+        _purge(removed)           # antes de renovar: o pedido não ressuscita um job vencido
         job = _JOBS.get(job_id)
         if job:
             job.touched = time.time()
@@ -104,11 +115,13 @@ def get(job_id: str) -> Job | None:
 
 def count() -> int:
     """Quantos processamentos (com dados de entrega) estão na memória agora."""
-    with _LOCK:
-        _purge()
+    with _locked() as removed:
+        _purge(removed)
         return len(_JOBS)
 
 
 def delete(job_id: str) -> bool:
-    with _LOCK:
-        return _JOBS.pop(job_id, None) is not None
+    with _locked() as removed:
+        if _JOBS.pop(job_id, None) is not None:     # sem guardar o job numa variável: a coleta não o levaria
+            removed.append(job_id)
+        return job_id in removed

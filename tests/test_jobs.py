@@ -61,6 +61,20 @@ def test_vencido_sai_de_fato_da_memoria(relogio):
         gc.enable()
 
 
+def test_apagado_sai_de_fato_da_memoria(relogio):
+    """"Apagar dados da sessão" vale na hora, mesmo com o `mover` apontando de volta para o job."""
+    def cria():
+        j = jobs.create(); j.state = "pronto"; j.mover = lambda: j
+        return j.id, weakref.ref(j)
+
+    gc.disable()
+    try:
+        jid, ref = cria()
+        assert jobs.delete(jid); assert ref() is None
+    finally:
+        gc.enable()
+
+
 def test_limpeza_periodica_sobrevive_a_erro_e_para_logo(monkeypatch):
     passadas, stop = [], threading.Event()
 
