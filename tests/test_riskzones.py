@@ -234,7 +234,7 @@ def test_pdf_de_fora_tem_grupo_proprio_para_zona_de_risco(monkeypatch):
     stops = jobs.get(jid).stops
     client.patch(f"/api/jobs/{jid}/stops/{stops[0].id}", json={"discard": True})
     riskzones.pick(stops[1], riskzones.PICK_OUT)
-    assert client.get(f"/api/jobs/{jid}").json()["left_out"] == {"descartado": 1, "risco": 1, "revisar": 0, "sem_pdf": 0}
+    assert client.get(f"/api/jobs/{jid}").json()["left_out"] == {"descartado": 1, "risco": 1, "revisar": 0, "nao_lidas": 0, "sem_pdf": 0}
     pages = PdfReader(io.BytesIO(client.get(f"/api/jobs/{jid}/paginas.pdf?fora=1").content)).pages
     texts = [p.extract_text() for p in pages]
     assert any("DESCARTADAS (1)" in t for t in texts) and any("ZONA DE RISCO (1)" in t for t in texts)

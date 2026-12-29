@@ -2,7 +2,7 @@
 import io
 
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 
 from app import addrmemory, jobs, main, models
@@ -225,3 +225,81 @@ def _pdf_com_imagens():
 @pytest.mark.parametrize("candidates, found", [([0, 1, 2], {1, 2}), ([0], set()), ([7], {7})])
 def test_paginas_sem_texto_com_imagem(candidates, found):
     assert ex._image_pages(_pdf_com_imagens(), candidates) == found
+
+
+def _calculado(monkeypatch, pages):
+    jid = _enviar(monkeypatch, pages)
+    _solve(jid, [], drivers=[{"label": "Ana"}])
+    return jid
+
+
+def _pdf(jid, q=""):
+    return client.get(f"/api/jobs/{jid}/paginas.pdf{q}")
+
+
+def _trava(jid):
+    return client.get(f"/api/jobs/{jid}").json()["print_block"]
+
+
+def test_pdf_das_rotas_trava_ate_resolver_separar_ou_descartar(monkeypatch):
+    jid = _calculado(monkeypatch, SEGUNDA_ALTERADA)
+    s = _nao_lida(jid)
+    assert _trava(jid) == {"reason": "nao_lidas", "n": 1}
+    for q in ("", "?driver=0", "?numerar=0", "?driver=0&numerar=0"):
+        r = _pdf(jid, q)
+        assert r.status_code == 409 and "1 intimação não lida" in r.json()["detail"], q
+    assert _pdf(jid, "?fora=1").status_code == _pdf(jid, f"?stop={s}").status_code == 200
+    _patch(jid, s, apart=True)
+    assert _pdf(jid).status_code == 200 and _trava(jid) is None
+    _patch(jid, s, apart=False)
+    assert _pdf(jid).status_code == 409
+    _patch(jid, s, discard=True)
+    assert _pdf(jid).status_code == 200
+
+
+def test_lista_mudada_depois_do_calculo_trava_e_desfazer_libera(monkeypatch):
+    jid = _calculado(monkeypatch, SEGUNDA_ALTERADA)
+    s = _nao_lida(jid)
+    _patch(jid, s, coords="-30.0400, -51.2000")
+    assert _tally(jid)["late"] == 1 and "recalcule" in _pdf(jid).json()["detail"].lower()
+    assert _trava(jid) == {"reason": "lista_mudou", "n": 1}
+    _patch(jid, s, discard=True)
+    assert _pdf(jid).status_code == 200
+    _patch(jid, s, restore=True)
+    _patch(jid, s, coords="-30.0400, -51.2000")
+    _solve(jid, [], drivers=[{"label": "Ana"}])      # recalcular também libera
+    assert _pdf(jid).status_code == 200
+
+
+def test_descartar_entrega_ja_na_rota_trava(monkeypatch):
+    jid = _calculado(monkeypatch, PAGES)
+    _patch(jid, 0, discard=True)
+    assert _pdf(jid).status_code == 409
+
+
+def test_entrega_que_voltou_igual_ao_calculado_libera(monkeypatch):
+    jid = _calculado(monkeypatch, PAGES)
+    s = jobs.get(jid).stops[0]
+    onde = f"{s.lat}, {s.lon}"
+    _patch(jid, 0, coords="-30.0500, -51.2100")           # mudou de lugar
+    assert _trava(jid) == {"reason": "lista_mudou", "n": 1}
+    _patch(jid, 0, coords=onde)
+    assert _trava(jid) is None and _pdf(jid).status_code == 200
+
+
+def test_nao_lida_vem_antes_de_lista_mudada(monkeypatch):
+    jid = _calculado(monkeypatch, SEGUNDA_ALTERADA)
+    lida = next(s.id for s in jobs.get(jid).stops if not s.unread)
+    _patch(jid, lida, discard=True)
+    assert _trava(jid) == {"reason": "nao_lidas", "n": 1}
+
+
+def test_fora_tem_grupo_nao_lidas(monkeypatch):
+    jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
+    _patch(jid, 0, discard=True)
+    left = client.get(f"/api/jobs/{jid}").json()["left_out"]
+    assert (left["descartado"], left["revisar"], left["nao_lidas"]) == (1, 0, 1)
+    for apart in (False, True):                          # "Vai separada" continua no grupo
+        _patch(jid, _nao_lida(jid), apart=apart)
+        textos = [p.extract_text() for p in PdfReader(io.BytesIO(_pdf(jid, "?fora=1").content)).pages]
+        assert [t for t in textos if "(" in t] == ["DESCARTADAS (1)", "NÃO LIDAS (1)"]

@@ -481,10 +481,31 @@ def _tally(job: jobs.Job) -> dict | None:
             "unread": unread, "repeated": job.repeated, "calculated": calculated}
 
 
+def _print_block(job: jobs.Job) -> dict | None:
+    """Por que o PDF das intimações das rotas ainda não pode ser impresso (None: pode).
+    O de fora e o de uma entrega só nunca travam."""
+    unread = sum(pending_unread(s) and not s.apart for s in job.stops)
+    if unread:
+        return {"reason": "nao_lidas", "n": unread}
+    if job.result is None:
+        return None
+    # entrega que entrou, saiu ou mudou de lugar depois do cálculo: ficaria fora das duas impressões
+    ok = {s.id: (s.lat, s.lon) for s in job.stops if s.status == "ok"}
+    changed = sum(ok.get(i) != job.routed.get(i) for i in ok.keys() | job.routed.keys())
+    return {"reason": "lista_mudou", "n": changed} if changed else None
+
+
+def _block_message(block: dict) -> str:
+    if block["reason"] == "lista_mudou":
+        return "A lista mudou: recalcule para imprimir."
+    n = block["n"]
+    return f"Resolva {n} {'intimações não lidas' if n > 1 else 'intimação não lida'} para imprimir."
+
+
 def _summary(job: jobs.Job) -> dict:
     out_stops = [s for s in job.stops if s.status in OUT_STATUSES]
     with_pages = _left_out(job)
-    left = Counter(s.status for s in with_pages)
+    left = Counter("nao_lidas" if pending_unread(s) else s.status for s in with_pages)
     counts: dict[str, int] = {}
     for s in job.stops:
         counts[s.status] = counts.get(s.status, 0) + 1
@@ -493,8 +514,9 @@ def _summary(job: jobs.Job) -> dict:
         "id": job.id, "state": job.state, "message": job.message, "error": job.error,
         "progress": list(job.progress), "counts": counts, "total": len(job.stops),
         "mapping": job.mapping_info, "files": job.files, "tally": _tally(job),
+        "print_block": _print_block(job),
         "left_out": {"descartado": left["descartado"], "risco": left["risco"], "revisar": left["revisar"],
-                     "sem_pdf": len(out_stops) - len(with_pages)},
+                     "nao_lidas": left["nao_lidas"], "sem_pdf": len(out_stops) - len(with_pages)},
         "report": None if rep is None else {
             "method": rep.method, "rows_read": rep.rows_read, "masked": rep.masked,
             "dropped_columns": sorted(set(rep.dropped_columns)), "skipped_lines": rep.skipped_lines,
@@ -1312,8 +1334,9 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
               fora: bool = False):
     """Páginas das intimações de um entregador (ou de todos, um após o outro), na ordem da rota; com
     `stop`, só as de uma entrega (para conferir o original na revisão); com `fora`, as das entregas que não entram
-    nas rotas (descartadas, em zona de risco e sem resolver). Com `numerar`, cada intimação de uma rota
-    leva o número dela na janela do envelope. Abre no navegador, que já oferece imprimir e salvar."""
+    nas rotas (descartadas, em zona de risco, sem resolver e não lidas). Com `numerar`, cada intimação de uma rota
+    leva o número dela na janela do envelope. Abre no navegador, que já oferece imprimir e salvar.
+    O PDF das rotas é recusado (409) enquanto a conta das intimações não fecha (ver `_print_block`)."""
     from pypdf import PdfReader, PdfWriter
 
     job = _job(job_id)
@@ -1329,8 +1352,10 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
         left = _left_out(job)
         if not left:
             raise HTTPException(404, "Nenhuma intimação ficou de fora das rotas.")
-        groups = [(label, [s.id for s in left if s.status == st])
-                  for st, label in (("descartado", "DESCARTADAS"), ("risco", "ZONA DE RISCO"), ("revisar", "SEM RESOLVER"))]
+        kind = {s.id: "nao_lidas" if pending_unread(s) else s.status for s in left}
+        groups = [(label, [i for i, k in kind.items() if k == key])
+                  for key, label in (("descartado", "DESCARTADAS"), ("risco", "ZONA DE RISCO"),
+                                     ("revisar", "SEM RESOLVER"), ("nao_lidas", "NÃO LIDAS"))]
         groups = [(label, g) for label, g in groups if g]
         if len(groups) > 1:
             dividers = {g[0]: f"{label} ({len(g)})" for label, g in groups}
@@ -1338,6 +1363,9 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
     else:
         if job.result is None:
             raise HTTPException(409, "Resultado ainda não disponível.")
+        block = _print_block(job)
+        if block:
+            raise HTTPException(409, _block_message(block))
         drivers = [d for d in job.result["drivers"] if driver is None or d["index"] == driver]
         if not drivers:
             raise HTTPException(404, "Entregador não encontrado.")

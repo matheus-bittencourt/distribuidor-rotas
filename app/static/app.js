@@ -388,7 +388,7 @@ function setHasJob(on) {
   placeGuide();
 }
 function resetPanels() {
-  state.result = null; state.sent = []; document.body.classList.remove("has-result"); placeGuide();
+  state.result = null; state.sent = []; state.tally = state.printBlock = null; document.body.classList.remove("has-result"); placeGuide();
   ["review-card", "left-out", "s2", "s3", "map-card"].forEach((i) => show(i, false));
   show("s1report", false); state.lastDiscard = null; $("empty-busy").hidden = true; setStatus("s2status", ""); setStep(1);
 }
@@ -419,6 +419,49 @@ async function pollIngest() {
 
 function chip(text, kind = "") { return el("span", { class: "chip" + (kind ? ` ${kind}` : "") }, text); }
 
+// Localizada só por coordenadas (ex.: intimação não lida), a entrega não tem endereço escrito.
+const BY_COORDS = "localizada por coordenadas";
+const addrText = (x) => x.address || BY_COORDS;
+// O mesmo nas listas da revisão, onde a entrega também pode estar ainda sem endereço e sem posição.
+const stopAddr = (s) => s.address || (s.lat != null ? BY_COORDS : "");
+
+// Conta das intimações: cada recebida está numa das parcelas. Parcela zero não aparece.
+function tallyText(t) {
+  if (!t) return "";
+  const part = (n, one, many = one) => (n ? [`${n} ${n > 1 ? many : one}`] : []);
+  return `${t.received} recebida${t.received > 1 ? "s" : ""} = ` + [
+    ...(t.calculated ? part(t.routes, "nas rotas") : part(t.routes, "localizada", "localizadas")),
+    ...part(t.late, "localizada depois do cálculo", "localizadas depois do cálculo"),
+    ...part(t.out, "fora"), ...part(t.unread, "não lida", "não lidas"), ...part(t.repeated, "repetida", "repetidas"),
+  ].join(" + ");
+}
+// PDF das rotas travado: o motivo aparece ao lado de cada link. Quem recusa o pedido é o servidor.
+function lockText(b) {
+  if (b.reason === "lista_mudou") return "A lista mudou: recalcule para imprimir";
+  return `Resolva ${b.n} ${b.n > 1 ? "intimações não lidas" : "intimação não lida"} para imprimir`;
+}
+function paintPrintLock() {
+  const block = state.printBlock;
+  document.querySelectorAll("a[data-pdf]").forEach((a) => {
+    if (a.nextElementSibling?.classList.contains("lock-why")) a.nextElementSibling.remove();
+    if (block) {
+      a.removeAttribute("href"); a.setAttribute("role", "link"); a.setAttribute("aria-disabled", "true");
+      if (!a.hidden) a.after(el("span", { class: "lock-why" }, lockText(block)));
+    } else {
+      a.href = pdfHref(a.dataset.pdf); a.removeAttribute("role"); a.removeAttribute("aria-disabled");
+    }
+  });
+}
+// Conta (no relatório e no resumo das rotas) e trava, conforme a última resposta do servidor.
+function paintJobState() {
+  const text = tallyText(state.tally);
+  for (const id of ["report-tally", "summary-tally"]) {
+    const p = $(id); if (p) { p.textContent = text; p.hidden = !text; }
+  }
+  paintPrintLock();
+}
+function syncJobState(j) { state.tally = j.tally; state.printBlock = j.print_block; paintJobState(); }
+
 // Envio com vários arquivos: quanto veio de cada um, o que foi repetido e o que não deu para ler.
 function filesList(files) {
   return el("ul", { class: "files" }, ...files.map((f) => el("li", { class: f.error ? "bad" : "" },
@@ -433,6 +476,7 @@ function renderIngest(j) {
   state.multiFile = (j.files || []).length > 1;
   const box = $("s1report"); box.replaceChildren(); show("s1report");
   box.append(
+    el("p", { class: "tally", id: "report-tally", hidden: "" }),
     el("div", { class: "chips" },
       chip(`${c.ok || 0} localizados`, "ok"),
       ...(c.revisar ? [chip(`${c.revisar} para revisar`, "warn")] : []),
@@ -447,7 +491,8 @@ function renderIngest(j) {
   state.leftOut = j.left_out; state.discarded = j.discarded || [];
   state.risk = j.risk || []; state.riskIncluded = j.risk_included || [];
   renderLeftOut();
-  show("s2"); setStep(2); zonesOnIngest(); if (typeof riskOnIngest === "function") riskOnIngest();
+  syncJobState(j);
+  show("s2"); setStep($("s3").hidden ? 2 : 3); zonesOnIngest(); if (typeof riskOnIngest === "function") riskOnIngest();
   state.ingestSeq = (state.ingestSeq || 0) + 1;
   if (state.seedList) {      // só na abertura da lista: depois disso, o campo é do operador
     state.seedList = false;
@@ -459,9 +504,9 @@ function renderIngest(j) {
 // Intimações que não entram em nenhuma rota: um PDF só, com as páginas originais, para imprimir.
 function renderLeftOut() {
   const c = state.leftOut || {}, gone = state.discarded || [], risky = state.risk || [], back = state.riskIncluded || [];
-  const d = c.descartado || 0, z = c.risco || 0, r = c.revisar || 0, n = d + z + r, href = `/api/jobs/${state.job}/paginas.pdf?fora=1`;
+  const d = c.descartado || 0, z = c.risco || 0, r = c.revisar || 0, u = c.nao_lidas || 0, n = d + z + r + u, href = `/api/jobs/${state.job}/paginas.pdf?fora=1`;
   show("left-out", n > 0 || gone.length > 0 || risky.length > 0 || back.length > 0);
-  const parts = [...(d ? [`${d} descartada${d > 1 ? "s" : ""}`] : []), ...(z ? [`${z} em zona de risco`] : []), ...(r ? [`${r} sem resolver na revisão`] : [])];
+  const parts = [...(d ? [`${d} descartada${d > 1 ? "s" : ""}`] : []), ...(z ? [`${z} em zona de risco`] : []), ...(r ? [`${r} sem resolver na revisão`] : []), ...(u ? [`${u} não lida${u > 1 ? "s" : ""}`] : [])];
   const txt = n ? `${n} intimaç${n > 1 ? "ões não entram" : "ão não entra"} nas rotas: ${parts.join(" e ")}.` : "";
   const extra = n && c.sem_pdf ? ` ${c.sem_pdf} sem página em PDF ${c.sem_pdf > 1 ? "não saem" : "não sai"} na impressão.` : "";
   const noPdf = [...(gone.length ? [`${gone.length} descartada${gone.length > 1 ? "s" : ""}`] : []), ...(risky.length ? [`${risky.length} em zona de risco`] : [])];
@@ -471,7 +516,7 @@ function renderLeftOut() {
   show("left-out-pdf", n > 0); show("pdf-out", n > 0);
   $("discarded-list").replaceChildren(...gone.map((s) => el("li", {},
     el("span", {}, el("strong", {}, s.name), el("span", { class: "muted" },
-      [s.address, s.code, s.pages?.length ? `página ${s.pages[0]}` : ""].filter(Boolean).join(" · "))),
+      [stopAddr(s), s.code, s.pages?.length ? `página ${s.pages[0]}` : ""].filter(Boolean).join(" · "))),
     el("button", { class: "link", "aria-label": `Devolver ${s.name} à revisão`, onclick: async () => {
       try {
         await api(`/api/jobs/${state.job}/stops/${s.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ restore: true }) });
@@ -498,7 +543,7 @@ function riskItem(s, choice, label, text, done) {
   const tag = choice === "incluir" ? "Zona de risco" : "Incluída hoje, em zona de risco";
   return el("li", { "data-id": String(s.id) },
     el("span", {}, el("strong", {}, s.name), " ", el("span", { class: "risk-tag" }, `${tag}${s.risk ? `: ${s.risk}` : ""}`),
-      el("span", { class: "muted" }, [s.address, s.code, s.pages?.length ? `página ${s.pages[0]}` : ""].filter(Boolean).join(" · "))),
+      el("span", { class: "muted" }, [stopAddr(s), s.code, s.pages?.length ? `página ${s.pages[0]}` : ""].filter(Boolean).join(" · "))),
     el("button", { class: "link", "aria-label": label, onclick: async () => {
       try {
         await api(`/api/jobs/${state.job}/stops/${s.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ risk: choice }) });
@@ -514,7 +559,7 @@ function renderReview(list) {
   const box = $("review-list"); box.replaceChildren();
   list.forEach((s, idx) => {
     if (undo && undo.index === idx) box.append(undoRow(undo));
-    const addr = el("input", { type: "text", value: s.address, "aria-label": `Endereço de ${s.name}` });
+    const addr = el("input", { type: "text", value: s.address, "aria-label": `Endereço de ${s.name}`, placeholder: s.unread && s.lat == null ? "endereço que está na página" : null });
     const coords = el("input", { type: "text", placeholder: "lat, lon do Google Maps", "aria-label": `Coordenadas de ${s.name}` });
     const err = el("div", { class: "err", role: "alert", hidden: "" });
     // Depois de cada ação a lista é refeita: o foco vai para a próxima entrega (ou para o que sobrar),
@@ -534,7 +579,9 @@ function renderReview(list) {
       s.code ? ` · ${s.code}` : "", " · ",
       el("a", { href: `/api/jobs/${state.job}/paginas.pdf?stop=${s.id}`, target: "_blank", rel: "noopener" }, "ver no PDF (nova aba)")) : null;
     box.append(el("div", { class: "row", "data-id": String(s.id) },
-      el("div", {}, el("div", { class: "who" }, s.name), el("div", { class: "why" }, s.reason), ...(pg ? [pg] : [])),
+      el("div", {}, el("div", { class: "who" }, s.name), el("div", { class: "why" }, s.reason), ...(pg ? [pg] : []),
+        ...(!s.address && s.lat != null ? [el("div", { class: "where" }, BY_COORDS)] : []),
+        ...(s.apart ? [el("div", { class: "where" }, "vai separada: não trava a impressão")] : [])),
       addr, coords,
       el("div", { class: "btns" },
         ...(s.risk && s.lat != null ? [
@@ -542,6 +589,10 @@ function renderReview(list) {
           el("button", { class: "ghost danger", onclick: () => act({ risk: "excluir" }, `${s.name} foi para a zona de risco`) }, "Zona de risco")] : []),
         el("button", { onclick: () => act({ address: addr.value }, `Endereço de ${s.name} procurado de novo`) }, "Buscar"),
         el("button", { onclick: () => (coords.value.trim() ? act({ coords: coords.value }, `Coordenadas de ${s.name} usadas`) : ((err.textContent = "Cole as coordenadas no formato lat, lon."), (err.hidden = false), coords.focus())) }, "Usar coords"),
+        ...(s.unread && s.lat == null ? [el("button", { class: "ghost apart", onclick: async () => {
+          await act({ apart: !s.apart }, s.apart ? `${s.name} não vai mais separada` : `${s.name} vai separada`);
+          $("review-list").querySelector(`.row[data-id="${s.id}"] button.apart`)?.focus();
+        } }, s.apart ? "Desfazer: vai separada" : "Vai separada")] : []),
         el("button", { class: "ghost danger", onclick: () => act({ discard: true }, `${s.name} descartado. O botão Desfazer está no lugar da entrega.`, true) }, "Descartar")),
       err,
     ));
@@ -858,7 +909,7 @@ const SEP = "\n\n———\n\n";
 // Mensagem 1: a rota (paradas na ordem). Mensagem 2: só os links do Maps. Enviadas em sequência.
 function routeText(d, depotAddr) {
   const lines = [`*${d.label}* — ${d.count} paradas, ${d.deliveries} entregas (~${fmtMin(d.total_min)}, ~${Math.round(d.km)} km)`, ""];
-  const one = (x) => `${x.name} — ${x.address}${x.code ? ` [${x.code}]` : ""}`;
+  const one = (x) => `${x.name} — ${addrText(x)}${x.code ? ` [${x.code}]` : ""}`;
   d.stops.forEach((s) => {
     if (s.n_deliveries > 1) { lines.push(`${s.order}. ${s.n_deliveries} entregas neste endereço:`); s.deliveries.forEach((x) => lines.push(`   • ${one(x)}`)); }
     else lines.push(`${s.order}. ${one(s)}`);
@@ -994,7 +1045,7 @@ function numInit() {
   try { $("numerar").checked = localStorage.getItem(NUM_KEY) !== "0"; } catch {}
   $("numerar").addEventListener("change", () => {
     try { localStorage.setItem(NUM_KEY, $("numerar").checked ? "1" : "0"); } catch {}
-    document.querySelectorAll("a[data-pdf]").forEach((a) => { a.href = pdfHref(a.dataset.pdf); });
+    paintPrintLock();
     announce($("numerar").checked ? "PDFs com o número nos envelopes" : "PDFs sem número nos envelopes");
   });
 }
@@ -1004,7 +1055,7 @@ function sheetFor(d, r) {
   const today = new Date().toLocaleDateString("pt-BR");
   const bodies = d.stops.map((s) => el("tbody", {}, ...s.deliveries.map((x, k) => el("tr", {},
     k === 0 ? el("td", { class: "c-n", rowspan: String(s.deliveries.length) }, String(s.order)) : "",
-    el("td", { class: "c-seq" }, x.seq || ""), el("td", {}, x.name), el("td", {}, x.address), el("td", {}, x.code),
+    el("td", { class: "c-seq" }, x.seq || ""), el("td", {}, x.name), el("td", {}, addrText(x)), el("td", {}, x.code),
     k === 0 ? el("td", { class: "c-eta", rowspan: String(s.deliveries.length) }, fmtMin(s.eta_min)) : "",
     el("td", { class: "c-ok" }, el("span", { class: "box" }))))));
   return el("section", { class: "sheet" },
@@ -1135,6 +1186,7 @@ function renderResult(r, opts = {}) {
     el("p", { class: "headline" }, `${n} rota${n > 1 ? "s" : ""} pront${n > 1 ? "as" : "a"}`
       + (outside ? ` (${[...(eq.length ? [`${eq.length} livre${eq.length === 1 ? "" : "s"}`] : []), ...(zoneRoutes ? [`${zoneRoutes} de zona`] : []), ...(leftover ? ["1 fora das zonas"] : []), ...(walker ? ["1 a pé"] : [])].join(" + ")})` : "")
       + ` · ${r.deliveries} entregas em ${total} paradas`),
+    el("p", { class: "tally", id: "summary-tally", hidden: "" }),
     ...(!eq.length ? [] : [el("dl", { class: "ranges" },
       el("div", {}, el("dt", {}, "Entregas"), el("dd", {}, range(eq.map((d) => d.deliveries)))),
       el("div", {}, el("dt", {}, "Tempo"), el("dd", {}, fmtRange(times, fmtMin))),
@@ -1174,7 +1226,7 @@ function renderResult(r, opts = {}) {
     ...(r.risk?.areas ? [el("p", { class: "hint" }, r.risk.avoided
       ? "O km foi calculado desviando das zonas de risco desenhadas. O link do Google Maps pode passar por elas."
       : "O km não desvia das zonas de risco: isso só acontece com o mapa offline de ruas. O link do Google Maps também pode passar por elas.")] : []),
-    ...(r.unrouted.length && !state.leftOut?.revisar ? [el("p", { class: "alert-line" }, icon("alert"), " ",
+    ...(r.unrouted.length && !state.leftOut?.revisar && !state.leftOut?.nao_lidas ? [el("p", { class: "alert-line" }, icon("alert"), " ",
       `${r.unrouted.length} entrega${r.unrouted.length > 1 ? "s ficaram" : " ficou"} de fora destas rotas. `, reviewBtn)] : []),
   );
   renderLeftOut();
@@ -1236,6 +1288,10 @@ function renderResult(r, opts = {}) {
   const resumedN = state.sent.filter((s) => s.rota || s.links).length;
   $("sent-last").textContent = resumedN ? `Retomando de onde parou: ${resumedN} entregador${resumedN > 1 ? "es" : ""} já marcado${resumedN > 1 ? "s" : ""} como enviado${resumedN > 1 ? "s" : ""}.` : "";
   updateSendbar(); updatePlan();   // "Calcular rotas" vira "Recalcular rotas"
+  // a conta e a trava mudam com o cálculo: pinta o que já se sabe e confere no servidor
+  paintJobState();
+  const job = state.job;
+  api(`/api/jobs/${job}`).then((j) => { if (state.job === job) syncJobState(j); }).catch(() => {});
   // espera o layout assentar e a restauração de rolagem do navegador (no recarregamento o painel acabou de aparecer)
   if (!opts.keepScroll) setTimeout(() => $("s3").scrollIntoView({ behavior: "smooth", block: "start" }), 300);
   if (r.manual_moves) $("calc-notes").textContent += ` ${r.manual_moves} parada${r.manual_moves > 1 ? "s" : ""} movida${r.manual_moves > 1 ? "s" : ""} à mão: o equilíbrio pode ter piorado.`;
@@ -1262,7 +1318,7 @@ async function startMove(s, sel) {
   const after = dr.map((x) => x.index === pv.from ? { ...x, ...pv.after.from } : x.index === pv.to ? { ...x, ...pv.after.to } : x);
   const row = (label, b, a) => el("tr", {}, el("th", {}, label),
     el("td", {}, `${b.deliveries} → ${a.deliveries}`), el("td", {}, `${fmtMin(b.total_min)} → ${fmtMin(a.total_min)}`), el("td", {}, `${Math.round(b.km)} → ${Math.round(a.km)} km`));
-  $("move-lede").textContent = `${pv.deliveries > 1 ? `${pv.deliveries} entregas do mesmo endereço` : "A entrega"} (${pv.address}) sai de ${pv.from_label} e vai para ${pv.to_label}. As duas rotas são reordenadas.`;
+  $("move-lede").textContent = `${pv.deliveries > 1 ? `${pv.deliveries} entregas do mesmo endereço` : "A entrega"} (${addrText(pv)}) sai de ${pv.from_label} e vai para ${pv.to_label}. As duas rotas são reordenadas.`;
   $("move-table").replaceChildren(
     el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Entregas"), el("th", {}, "Tempo"), el("th", {}, "Km"))),
     el("tbody", {}, row(pv.from_label, pv.before.from, pv.after.from), row(pv.to_label, pv.before.to, pv.after.to)));
@@ -1392,7 +1448,7 @@ function fillBody(body, d, mostApprox) {
       !multi && cls === "c-addr" && approx ? mark : "", !multi && cls === "c-addr" ? byCep(s.note) : "");
     return el("tr", multi ? { class: "multi", style: `--span:${3 * s.n_deliveries}` } : {},
       el("td", { class: "num c-n" }, el("span", { class: "ord", style: `--rc:${color(d.index)}` }, String(s.order)), multi ? el("span", { class: "badge" }, `${s.n_deliveries}×`) : ""),
-      cell("c-name", (x) => el("span", {}, seqTag(x), " ", x.name), el("span", {}, seqTag(s.deliveries[0]), " ", s.name)), cell("c-addr", (x) => x.address, s.address), cell("c-code", (x) => x.code, s.code),
+      cell("c-name", (x) => el("span", {}, seqTag(x), " ", x.name), el("span", {}, seqTag(s.deliveries[0]), " ", s.name)), cell("c-addr", addrText, addrText(s)), cell("c-code", (x) => x.code, s.code),
       el("td", { class: "num c-leg" }, `+${Math.round(s.leg_min)} min · ${s.leg_km.toFixed(1).replace(".", ",")} km`),
       el("td", { class: "num c-eta" }, fmtMin(s.eta_min)),
       el("td", { class: "c-move" }, ...(d.mode === "moto" && state.result.drivers.filter((x) => x.mode === "moto").length > 1 ? [moveSelect(d, s)] : [])));
