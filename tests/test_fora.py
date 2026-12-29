@@ -52,9 +52,9 @@ def test_pdf_de_fora_traz_descartadas_e_sem_resolver(monkeypatch):
     assert client.get(f"/api/jobs/{jid}").json()["left_out"] == {"descartado": 1, "risco": 0, "revisar": 1, "nao_lidas": 0, "sem_pdf": 0}
     r = client.get(f"/api/jobs/{jid}/paginas.pdf?fora=1")
     assert r.status_code == 200 and "intimacoes-de-fora.pdf" in r.headers["content-disposition"]
-    pages = PdfReader(io.BytesIO(r.content)).pages      # uma folha separadora antes de cada grupo
-    assert [int(p.mediabox.width) for p in pages] == [595, 100, 101, 595, 500, 501]
-    assert "DESCARTADAS (1)" in pages[0].extract_text() and "SEM RESOLVER (1)" in pages[3].extract_text()
+    pages = PdfReader(io.BytesIO(r.content)).pages      # uma folha separadora, com verso, antes de cada grupo
+    assert [int(p.mediabox.width) for p in pages] == [595, 595, 100, 101, 595, 595, 500, 501]
+    assert "DESCARTADAS (1)" in pages[0].extract_text() and "SEM RESOLVER (1)" in pages[4].extract_text()
 
 
 def test_um_grupo_so_sai_sem_folha_separadora(monkeypatch):

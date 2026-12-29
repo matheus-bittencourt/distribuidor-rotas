@@ -1,0 +1,194 @@
+"""Capa do maço: cada rota começa com uma folha com o código, quem leva, a zona e a contagem, e o verso em branco.
+Nomes e endereços fictícios."""
+import io
+
+import pytest
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ContentStream
+
+from app import cover, main
+from app import extract as ex
+from test_intimacoes import _intimacao
+from test_pedestrian import INSIDE, OUTSIDE, _job_with
+from test_pedestrian import _solve as _solve_com_pe
+from test_stamp import TUDO, client, pdf
+from test_zone_groups import _solve
+
+AGORA = "2026-12-29T08:15"
+
+
+def _paginas(pages):
+    """As folhas como saem no arquivo: gravadas num PDF e lidas de volta."""
+    w = PdfWriter()
+    for p in pages:
+        w.add_page(p)
+    buf = io.BytesIO()
+    w.write(buf)
+    return PdfReader(io.BytesIO(buf.getvalue())).pages
+
+
+def _textos(pages):
+    return [p.extract_text() for p in _paginas(pages)]
+
+
+def _linhas(page):
+    """(x, corpo, fonte, texto) de cada linha escrita na folha."""
+    out, font, size, x = [], None, 0.0, 0.0
+    for operands, op in ContentStream(page["/Contents"], page.pdf).operations:
+        if op == b"Tf":
+            font, size = str(operands[0]), float(operands[1])
+        elif op == b"Tm":
+            x = float(operands[4])
+        elif op == b"Tj":
+            out.append((x, size, font, str(operands[0])))
+    return out
+
+
+def test_capa_tem_os_dados_e_verso_em_branco():
+    capa, verso = _textos(cover.route_cover("B", "Ana", "Norte", 24, 20, AGORA))
+    for t in ("ROTA B", "Ana", "Norte", "24 entregas", "20 paradas", "29/12/2026 08:15"):
+        assert t in capa
+    assert verso == ""
+
+
+def test_capa_e_verso_sao_a4():
+    for p in _paginas(cover.route_cover("B", "Ana", "Norte", 24, 20, AGORA)):
+        assert (int(p.mediabox.width), int(p.mediabox.height)) == (595, 842)
+
+
+def test_uma_entrega_e_uma_parada_no_singular():
+    capa = _textos(cover.route_cover("C", "Ana", "Sul", 1, 1, AGORA))[0]
+    assert "1 entrega," in capa and "1 parada" in capa and "entregas" not in capa and "paradas" not in capa
+
+
+def test_sem_nome_tem_linha_para_escrever():
+    assert "Quem leva: ____" in _textos(cover.route_cover("C", "", "Sul", 1, 1, AGORA))[0]
+
+
+@pytest.mark.parametrize("nome", ["Ñandú 漢 " * 8, "W" * 60, "Ana\nBia\t\x00\x81", "\ud800"])
+def test_nome_longo_ou_com_caractere_fora_da_fonte_nao_quebra(nome):
+    capa = _paginas(cover.route_cover("B", nome, "M" * 60, 1500, 1500, AGORA))[0]
+    linhas = _linhas(capa)
+    assert len(linhas) == 5
+    for x, size, font, text in linhas:
+        assert x + cover._width(text, size, font == "/F2") <= 595 - x + 0.1
+
+
+def test_largura_medida_e_a_da_helvetica():
+    assert cover._width("WWWW", 10, True) == pytest.approx(37.76)
+    assert cover._width("Ali", 10, False) == pytest.approx(11.11)
+    assert cover._width("Á", 10, False) == cover._width("A", 10, False)
+
+
+def test_parenteses_e_barra_invertida_saem_como_digitados():
+    capa = _textos(cover.route_cover("B", "Ana (tarde) \\ Bia)", "Norte (\\2", 2, 2, AGORA))[0]
+    assert "Ana (tarde) \\ Bia)" in capa and "Norte (\\2" in capa
+
+
+def test_folha_separadora_tem_o_verso_em_branco():
+    folha, verso = _textos(cover.divider("ZONA DE RISCO (2)"))
+    assert "ZONA DE RISCO (2)" in folha and verso == ""
+
+
+# ------------------------------------------------------------------ no PDF das intimações
+
+def _job_pdf(monkeypatch, n=4):
+    """n intimações de duas páginas, cada uma num ponto, todas com o nome do devedor na página."""
+    textos = []
+    for k in range(n):
+        textos += _intimacao("FULANA DE TAL", "CPF 000.000.000-00",
+                             f"RUA DOS TESTES {100 + k}   - CENTRO  - CEP 90020-000 - PORTO ALEGRE/RS",
+                             f"AB00000000000{k + 1}BR")
+    data = pdf([[("FULANA DE TAL", 45, 700, False)]] * len(textos))
+    monkeypatch.setattr(ex, "_read_pdf_pages", lambda _d: textos)
+    jid = client.post("/api/upload", files={"file": ("int.pdf", data, "application/pdf")}).json()["job_id"]
+    for _ in range(100):
+        if client.get(f"/api/jobs/{jid}").json()["state"] == "revisao":
+            break
+        __import__("time").sleep(0.1)
+    for k, s in enumerate(main._job(jid).stops):
+        s.lat, s.lon, s.status = -30.03 - k / 1000, -51.19, "ok"
+    return jid
+
+
+def _textos_do_pdf(jid, q=""):
+    r = client.get(f"/api/jobs/{jid}/paginas.pdf{q}")
+    assert r.status_code == 200, r.text
+    return [p.extract_text() for p in PdfReader(io.BytesIO(r.content)).pages]
+
+
+def _capas(paginas):
+    return [t for t in paginas if "Quem leva" in t]
+
+
+def _duas_rotas(monkeypatch):
+    jid = _job_pdf(monkeypatch)
+    res = _solve(jid, [], drivers=[{"label": "Ana"}, {"label": "Bia"}])
+    assert all(d["deliveries"] for d in res["drivers"])
+    return jid, res
+
+
+def test_pdf_de_todas_tem_capa_antes_de_cada_rota_e_nenhum_devedor_nela(monkeypatch):
+    jid, res = _duas_rotas(monkeypatch)
+    paginas = _textos_do_pdf(jid)
+    capas = [i for i, t in enumerate(paginas) if "Quem leva" in t]
+    assert len(capas) == 2 and all(i % 2 == 0 for i in capas)
+    assert not any("FULANA" in paginas[i] for i in capas)
+    assert [paginas[i + 1] for i in capas] == ["", ""]
+    assert len(paginas) == 4 + 8 and capas == [0, 2 + 2 * res["drivers"][0]["deliveries"]]
+    for d, i in zip(res["drivers"], capas):
+        assert paginas[i].startswith(f"ROTA {d['route']}") and d["courier"] in paginas[i] and "Sem zona" in paginas[i]
+
+
+def test_capa_na_rota_sozinha_e_sem_numerar_mas_nao_no_ver_no_pdf(monkeypatch):
+    jid, res = _duas_rotas(monkeypatch)
+    for q in ("?driver=1", "?driver=1&numerar=0"):
+        paginas = _textos_do_pdf(jid, q)
+        assert len(_capas(paginas)) == 1 and "Bia" in paginas[0] and paginas[1] == ""
+        assert len(paginas) == 2 + 2 * res["drivers"][1]["deliveries"]
+    assert _capas(_textos_do_pdf(jid, "?stop=0")) == [] and len(_textos_do_pdf(jid, "?stop=0")) == 2
+
+
+def test_rota_sem_pagina_no_pdf_nao_ganha_capa(monkeypatch):
+    jid, res = _duas_rotas(monkeypatch)
+    job = main._job(jid)
+    for s in res["drivers"][0]["stops"]:
+        for x in s["deliveries"]:
+            job.stops[x["id"]].pages = []       # como a entrega que veio só da planilha
+    paginas = _textos_do_pdf(jid)
+    assert len(_capas(paginas)) == 1 and "Bia" in paginas[0]
+    assert client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0").status_code == 404
+
+
+def test_quem_leva_e_a_hora_do_calculo_seguem_ao_mover(monkeypatch):
+    jid = _job_pdf(monkeypatch)
+    res = _solve(jid, [{"name": "Sul", "polygon": TUDO, "drivers": []}], drivers=[{"label": "Ana"}])
+    feito = res["calculated_at"]
+    assert len(feito) == len(AGORA) and feito[10] == "T"
+    by = {d["group"]: d for d in res["drivers"]}
+    assert by[""]["courier"] == "Ana" and by["Sul"]["courier"] == ""
+    zona = by["Sul"]["index"]
+    assert "Quem leva: ____" in _capas(_textos_do_pdf(jid, f"?driver={zona}"))[0]
+
+    d = client.post(f"/api/jobs/{jid}/quem", json={"driver": zona, "name": "  Caio   Lima "}).json()
+    assert d["courier"] == "Caio Lima"
+    assert "Caio Lima" in _capas(_textos_do_pdf(jid, f"?driver={zona}"))[0]
+
+    main._job(jid).result["calculated_at"] = AGORA
+    parada = by["Sul"]["stops"][0]["id"]
+    r = client.post(f"/api/jobs/{jid}/move", json={"stop": parada, "to": by[""]["index"], "preview": False})
+    assert r.status_code == 200, r.text
+    res = client.get(f"/api/jobs/{jid}/result").json()
+    assert res["calculated_at"] == AGORA
+    assert {d["group"]: d["courier"] for d in res["drivers"]} == {"": "Ana", "Sul": "Caio Lima"}
+    assert "29/12/2026 08:15" in _capas(_textos_do_pdf(jid, f"?driver={zona}"))[0]
+
+    assert client.post(f"/api/jobs/{jid}/quem", json={"driver": zona, "name": " "}).json()["courier"] == ""
+
+
+def test_entregador_a_pe_sem_nome():
+    jid = _job_with(INSIDE + OUTSIDE)
+    res = _solve_com_pe(jid, drivers=[{"label": "Ana"}])
+    walker = next(d for d in res["drivers"] if d["mode"] == "pe")
+    assert walker["courier"] == "" and walker["label"] == "A pé (Centro)" and walker["group"] == ""
+    assert main._zone_name(walker) == "Centro (a pé)"

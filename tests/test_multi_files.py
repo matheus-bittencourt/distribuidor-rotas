@@ -130,4 +130,4 @@ def test_pdfs_de_intimacao_de_dois_arquivos_cada_pagina_vem_do_seu_pdf(monkeypat
     stops = {s["code"]: s["id"] for s in client.get(f"/api/jobs/{jid}/stops").json()}
     assert widths(f"/api/jobs/{jid}/paginas.pdf?stop={stops['AA000000000001BR']}") == [100, 101]
     assert widths(f"/api/jobs/{jid}/paginas.pdf?stop={stops['BB000000000001BR']}") == [300, 301]
-    assert sorted(widths(f"/api/jobs/{jid}/paginas.pdf")) == [100, 101, 300, 301]
+    assert sorted(widths(f"/api/jobs/{jid}/paginas.pdf")) == [100, 101, 300, 301, 595, 595]    # com a capa e o verso

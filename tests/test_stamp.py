@@ -289,11 +289,13 @@ def test_numeracao_nas_rotas_no_pdf_e_no_csv(monkeypatch):
     assert d["route"] == "A" and seqs == [f"{i}/{total}" for i in range(1, total + 1)] and res["stamp_failed"] == []
     out = client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0")
     assert 'filename="intimacoes-rota-A.pdf"' in out.headers["content-disposition"]
-    texts = [r.text for p in PdfReader(io.BytesIO(out.content)).pages for r in stamp.text_runs(p)]
+    pages = PdfReader(io.BytesIO(out.content)).pages
+    assert "Quem leva: Ana" in pages[0].extract_text() and pages[1].extract_text() == ""     # capa e verso
+    texts = [r.text for p in pages[2:] for r in stamp.text_runs(p)]
     assert [t for t in texts if t.startswith("ROTA ")] == [f"ROTA A  {s}" for s in seqs]
     assert not any("ANA" in t or "SUL" in t.upper() for t in texts if "/" in t)
     plain = client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0&numerar=0").content
-    assert not any(r.text.startswith("ROTA ") for p in PdfReader(io.BytesIO(plain)).pages for r in stamp.text_runs(p))
+    assert not any(r.text.startswith("ROTA ") for p in PdfReader(io.BytesIO(plain)).pages[2:] for r in stamp.text_runs(p))
     csv = client.get(f"/api/jobs/{jid}/export.csv").text.splitlines()
     assert csv[0].endswith(";numero;rota") and csv[1].endswith(f";1/{total};A")
 
