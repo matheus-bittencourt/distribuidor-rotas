@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { job: null, cfg: null, map: null, routes: [], okCount: 0, result: null, texts: [], sent: [], timers: {}, fromPrefs: false };
+const state = { job: null, cfg: null, map: null, routes: [], okCount: 0, result: null, texts: [], sent: [], printed: [], timers: {}, fromPrefs: false };
 const NS = "http://www.w3.org/2000/svg";
 const PREF_KEY = "distribuidor.prefs.v1";
 const JOB_KEY = "distribuidor.job.v1";   // só o id do processamento, para sobreviver a um recarregamento da página
@@ -157,6 +157,8 @@ async function init() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll("details.more[open]").forEach((d) => { d.open = false; d.querySelector("summary").focus(); }); });
   document.querySelectorAll("#steps a").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); if (a.getAttribute("aria-disabled") !== "true") $(a.hash.slice(1)).scrollIntoView({ behavior: "smooth", block: "start" }); }));
   twoStepGenerate();
+  // abrir o PDF conta como impressão; o botão do meio do mouse também abre, e por isso também conta
+  ["click", "auxclick"].forEach((t) => document.addEventListener(t, onPdfClick));
   $("me").addEventListener("click", addMe);
   $("forget").addEventListener("click", forgetPrefs);
   $("map-go").addEventListener("click", sendMapping);
@@ -389,7 +391,7 @@ function setHasJob(on) {
   placeGuide();
 }
 function resetPanels() {
-  state.result = null; state.sent = []; state.tally = state.printBlock = null; document.body.classList.remove("has-result"); placeGuide();
+  state.result = null; state.sent = []; state.printed = []; state.tally = state.printBlock = null; document.body.classList.remove("has-result"); placeGuide();
   ["review-card", "left-out", "s2", "s3", "map-card"].forEach((i) => show(i, false));
   show("s1report", false); state.lastDiscard = null; $("empty-busy").hidden = true; setStatus("s2status", ""); setStep(1);
 }
@@ -400,7 +402,7 @@ async function upload(files) {
   const fd = new FormData(); files.forEach((f) => fd.append("file", f));
   try {
     const { job_id } = await api("/api/upload", { method: "POST", body: fd });
-    state.job = job_id; state.seedList = true; clearWho(); kmForget(); show("wipe"); setHasJob(true);
+    state.job = job_id; state.seedList = true; clearWho(); kmForget(); clearPrinted(); clearCalc(); show("wipe"); setHasJob(true);
     try { sessionStorage.setItem(JOB_KEY, job_id); } catch {}
     await pollIngest();
   } catch (e) { setStatus("s1status", e.message, "err"); }
@@ -790,12 +792,10 @@ function updatePlan() {
     : `${stops} para ${d.length} entregador${d.length > 1 ? "es" : ""} · ${preset ? preset.label.toLowerCase() : `igualando ${BY_LABEL[by]} (${pct(b)})`} · ${tol} min de folga por entrega.`
       + (idle ? ` Mais entregadores que entregas: ${idle} ficaria${idle > 1 ? "m" : ""} sem rota.` : "");
   $("plan").classList.toggle("warn", !!idle);
-  if (typeof Z !== "undefined" && Z.list.length && state.okCount) {
-    if (!Z.use) $("plan").textContent += " Sem as zonas salvas.";
-    if (state.result && Z.use !== !!state.result.zones?.length) {
-      $("plan").textContent += ` As rotas na tela foram calculadas ${Z.use ? "sem" : "com"} as zonas: recalcule para valer.`;
-      $("plan").classList.add("warn");
-    }
+  if (typeof Z !== "undefined" && Z.list.length && state.okCount && !Z.use) $("plan").textContent += " Sem as zonas salvas.";
+  if (!$("s3").hidden && isStale()) {
+    $("plan").textContent += " Você mudou a equipe, as zonas ou os ajustes: as rotas na tela são do cálculo anterior. Recalcule para valer.";
+    $("plan").classList.add("warn");
   }
   const bad = typeof zonesIncomplete === "function" ? zonesIncomplete() : [];
   if (bad.length) {
@@ -827,25 +827,65 @@ async function awaitResult() {
   renderResult(await fetchResult());
 }
 
-// Recalcular troca as rotas: as marcações de "copiado" deixam de valer. Se já houver envios, pede confirmação.
+// Pergunta do botão quando recalcular joga fora envios ou impressões; "" = nada a perder.
+function recalcQuestion(sent, printed) {
+  const got = `${sent} já ${sent > 1 ? "receberam" : "recebeu"}`;
+  const open = `${printed} rota${printed > 1 ? "s" : ""} já aberta${printed > 1 ? "s" : ""} para impressão`;
+  if (sent && printed) return `Recalcular? ${got} e ${open}`;
+  if (sent) return `Recalcular? ${got} a rota atual`;
+  return printed ? `Recalcular? ${open}` : "";
+}
+// Recalcular troca as rotas: as marcações de "copiado" e de impressão deixam de valer. Se houver alguma, pede confirmação.
 function disarmSolve() { const b = $("solve"); clearTimeout(b._t); if (b.classList.contains("armed")) { b.classList.remove("armed"); updatePlan(); } }
 function solveClick() {
   const b = $("solve"), n = state.sent.filter((s) => s.rota || s.links).length;
-  if (state.result && n && !b.classList.contains("armed")) {
+  const p = state.printed.length, ask = recalcQuestion(n, p);
+  if (state.result && ask && !b.classList.contains("armed")) {
     b.classList.add("armed"); b._armedAt = Date.now(); b._t = setTimeout(disarmSolve, 8000);
-    b.textContent = `Recalcular? ${n} já ${n > 1 ? "receberam" : "recebeu"} a rota atual`;
-    announce(`${b.textContent}. Recalcular troca as rotas: o que já foi enviado deixa de valer e as marcações de envio são apagadas. Clique de novo para confirmar (vale por 8 segundos), ou Esc para cancelar.`);
+    b.textContent = ask;
+    const [what, marks] = n && p ? ["enviado ou impresso", "de envio e de impressão"] : n ? ["enviado", "de envio"] : ["impresso", "de impressão"];
+    announce(`${ask}. Recalcular troca as rotas: o que já foi ${what} deixa de valer e as marcações ${marks} são apagadas. Clique de novo para confirmar (vale por 8 segundos), ou Esc para cancelar.`);
     return;
   }
   if (b.classList.contains("armed") && Date.now() - (b._armedAt || 0) < 600) return;
   clearTimeout(b._t); b.classList.remove("armed");
-  clearSent();
+  clearSent(); clearPrinted();
   solve();
 }
 
+// O que o cálculo leva ao servidor. O telefone fica só no navegador: vão nome e partida.
+function solveBody() {
+  return {
+    depot: { address: $("depot").value.trim() }, drivers: parseDrivers().map(({ label, start }) => ({ label, start })), balance: parseFloat($("balance").value),
+    balance_by: $("balance-by").value, zone_weight: parseFloat($("zone").value),
+    tolerance_seconds: toleranceMin() * 60, km_tolerance: kmTolerance(), traffic: parseFloat($("traffic").value) || 1,
+    pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: zStartPayload(Z.centro), name: Z.centro.name.trim() },
+    zones: zonesPayload(), require_drivers: Z.use && Z.require, parity: Z.use && Z.parity, side_rules: Z.rules,
+  };
+}
+
+// ---- cálculo desatualizado: compara o que está na tela com o que foi enviado no último cálculo que deu certo
+const CALC_KEY = "distribuidor.calculo.v1";
+// Só o que muda as rotas: zona de risco desligada ou vencida não vale, e o nome dela não conta.
+function calcSnapshot() {
+  const body = solveBody();
+  body.depot.address ||= state.cfg.default_depot;   // em branco é o ponto padrão, que volta escrito depois de recarregar
+  const risk = R.list.filter((z) => z.active && !rExpired(z))
+    .map((z) => [z.kind, z.poly, z.street, z.bairro, z.num_from, z.num_to, z.side]);
+  return JSON.stringify([body, risk]);
+}
+function loadCalc() { try { return JSON.parse(sessionStorage.getItem(CALC_KEY)); } catch { return null; } }
+function saveCalc(snap) { try { sessionStorage.setItem(CALC_KEY, JSON.stringify({ job: state.job, snap })); } catch {} }
+function clearCalc() { try { sessionStorage.removeItem(CALC_KEY); } catch {} }
+function isStale() {
+  // zonas, cadastro e zonas de risco chegam depois do resultado: antes disso não dá para comparar
+  if (!state.result || !Z.ready || !C.ready || !R.ready) return false;
+  const last = loadCalc();
+  return last?.job === state.job && last.snap !== calcSnapshot();
+}
+
 async function solve() {
-  const drivers = parseDrivers();
-  if (!drivers.length && !zonesAlone()) return setStatus("s2status", "Informe pelo menos um entregador.", "err");
+  if (!parseDrivers().length && !zonesAlone()) return setStatus("s2status", "Informe pelo menos um entregador.", "err");
   savePrefs(); setStep(2);
   const btn = $("solve"); btn.dataset.busy = "1"; btn.disabled = true; show("s3", false);
   document.body.classList.remove("has-result"); placeGuide();
@@ -859,20 +899,16 @@ async function solve() {
   };
   tick(); const timer = setInterval(tick, 1000);
   try {
-    await post(`/api/jobs/${state.job}/solve`, {
-      // o telefone fica só no navegador: o servidor recebe nome e partida
-      depot: { address: $("depot").value.trim() }, drivers: drivers.map(({ label, start }) => ({ label, start })), balance: parseFloat($("balance").value),
-      balance_by: $("balance-by").value, zone_weight: parseFloat($("zone").value),
-      tolerance_seconds: toleranceMin() * 60, km_tolerance: kmTolerance(), traffic: parseFloat($("traffic").value) || 1,
-      pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: zStartPayload(Z.centro), name: Z.centro.name.trim() },
-      zones: zonesPayload(), require_drivers: Z.use && Z.require, parity: Z.use && Z.parity, side_rules: Z.rules,
-    });
+    const snap = calcSnapshot();   // o que foi enviado: uma mudança feita durante o cálculo já conta como desatualizado
+    await post(`/api/jobs/${state.job}/solve`, solveBody());
+    clearCalc();   // o servidor aceitou: o registro anterior não vale mais, nem se a página recarregar agora
     try {   // lembra com qual predefinição este cálculo foi feito (para o veredito e para um recarregamento)
       const m = JSON.parse(sessionStorage.getItem(PRESET_KEY) || "{}");
       m[state.job] = document.querySelector('input[name="preset"]:checked')?.value || "custom";
       sessionStorage.setItem(PRESET_KEY, JSON.stringify(m));
     } catch {}
     await awaitResult();
+    saveCalc(snap);
     setStatus("s2status", "");
     announce("Rotas prontas");
   } catch (e) { $("s2status").removeAttribute("aria-live"); setStatus("s2status", e.message, "err"); announce(e.message); }
@@ -927,8 +963,9 @@ function whoForm(d) {
       else if (phone || crewKey(name) === crewKey(d.courier)) delete typed[name];   // apagado de propósito, ou o da lista
       savePhones(typed);
     }
-    const keep = state.sent.map((x) => ({ ...x }));
-    renderResult(await fetchResult(), { keepScroll: true });
+    const keep = state.sent.map((x) => ({ ...x })), r = await fetchResult(), printed = state.printed;
+    renderResult(r, { keepScroll: true });
+    state.printed = printed; savePrinted(); refreshPrinted();   // o envelope leva o código da rota: a marca fica
     // outra pessoa na rota: quem entrou não recebeu nada, então a rota dela volta para a fila de envio
     const swapped = crewKey(now.courier) !== crewKey(d.courier), at = state.result.drivers.findIndex((x) => x.index === d.index);
     const undone = swapped && !!(keep[at]?.rota || keep[at]?.links);
@@ -1012,6 +1049,39 @@ function loadSent(r) {
   return null;
 }
 function clearSent() { try { sessionStorage.removeItem(SENT_KEY); } catch {} }
+
+// ---- marcas de impressão, por código de rota (duas rotas podem ter o mesmo nome); mesma assinatura das de envio
+const PRINTED_KEY = "distribuidor.impressas.v1";
+function savePrinted() { try { sessionStorage.setItem(PRINTED_KEY, JSON.stringify({ sig: state.sig, printed: state.printed })); } catch {} }
+function loadPrinted() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(PRINTED_KEY));
+    if (s && s.sig === state.sig) return s.printed;
+  } catch {}
+  return [];
+}
+function clearPrinted() { try { sessionStorage.removeItem(PRINTED_KEY); } catch {} }
+function refreshPrinted() {
+  document.querySelectorAll(".driver").forEach((row) => (row.querySelector(".chip.printed").hidden = !state.printed.includes(state.result.drivers[+row.dataset.i].route)));
+}
+function markPrinted(codes) {
+  state.printed = [...new Set([...state.printed, ...codes])];
+  savePrinted(); refreshPrinted();
+}
+// Códigos das rotas que têm alguma intimação com página no PDF: só essas saem na impressão.
+const routesWithPages = (drivers, paged) => drivers.filter((d) => d.stops.some((s) => s.deliveries.some((x) => paged.has(x.id)))).map((d) => d.route);
+// `query` é o data-pdf do link: "driver=N" (uma rota) ou "" (todas).
+async function markPdf(query) {
+  const job = state.job, only = new URLSearchParams(query).get("driver");
+  const list = state.result.drivers.filter((d) => only === null || d.index === +only);
+  let codes = list.map((d) => d.route);   // sem resposta do servidor, marca todas: melhor avisar a mais
+  try { codes = routesWithPages(list, new Set((await api(`/api/jobs/${job}/stops`)).filter((s) => s.pages.length).map((s) => s.id))); } catch {}
+  if (state.job === job && state.result) markPrinted(codes);
+}
+function onPdfClick(e) {
+  const a = e.target.closest?.("a[data-pdf]");
+  if (a && e.button < 2 && a.getAttribute("aria-disabled") !== "true") markPdf(a.dataset.pdf);   // travado não abre nada
+}
 
 const KIND = { rota: ["Rota", "copiada"], links: ["Links", "copiados"] };
 function showLastCopy(i, kind) {
@@ -1138,7 +1208,10 @@ function summarySheet(r) {
         el("td", {}, d.group || (d.mode === "pe" ? "A pé" : d.zones[0]?.name || "–")), el("td", {}, String(d.count)), el("td", {}, String(d.deliveries)), el("td", {}, fmtMin(d.total_min)), el("td", {}, `${Math.round(d.km)}`))))),
     el("p", { class: "foot" }, "Tempos e km são estimativas, sem trânsito em tempo real. Este resumo não traz nomes nem endereços de clientes."));
 }
-function printSheets(list, title) { printNodes(list.map((d) => sheetFor(d, state.result)), title); }
+function printSheets(list, title) {
+  markPrinted(list.map((d) => d.route));
+  printNodes(list.map((d) => sheetFor(d, state.result)), title);
+}
 function printNodes(nodes, title) {
   const area = $("print-area"), oldTitle = document.title;
   area.replaceChildren(...nodes);
@@ -1282,6 +1355,7 @@ function renderResult(r, opts = {}) {
   state.result = r; state.sig = resultSig(r); state.lastCopy = null; state.phones = phoneByLabel();
   const resumed = loadSent(r);
   state.sent = resumed || dr.map(() => ({ rota: false, links: false }));
+  state.printed = loadPrinted();
   for (const [id, label] of [["copy-all-routes", "Copiar todas as rotas"], ["copy-all-links", "Copiar todos os links"]]) {
     const b = $(id); b.classList.remove("done"); b.replaceChildren(icon("copy"), " ", label);
   }
@@ -1315,7 +1389,7 @@ function renderResult(r, opts = {}) {
     const zoneTxt = d.unassigned ? "sem entregador" : d.group ? d.group : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
     const head = el("div", { class: "dhead" },
       el("span", { class: "swatch", style: `background:${color(i)}` }, d.route),
-      el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado")),
+      el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado"), el("span", { class: "chip printed", hidden: "" }, icon("print"), " aberta para impressão")),
         ...(r.has_pages && d.deliveries ? [el("span", { class: "envs" }, `Envelopes ${d.route} 1${d.deliveries > 1 ? `–${d.deliveries}` : ""}`)] : [])),
       el("div", { class: "dnums" }, el("span", {}, `${d.count} paradas · ${d.deliveries} entregas`), el("span", {}, fmtMin(d.total_min)), el("span", {}, `${Math.round(d.km)} km`)),
       el("div", { class: "bar" + (outsideDriver(d) ? " hatch" : ""), role: "img", "aria-label": `${d.label}: ${CRIT[by]} em relação à maior rota livre, ${Math.round((metric(d) / maxM) * 100)}%${outsideDriver(d) ? " (fora do equilíbrio das livres)" : ""}`, style: `--bar:${color(i)}` }, el("i", { style: `width:${Math.min(100, (metric(d) / maxM) * 100)}%` })),
@@ -1327,6 +1401,7 @@ function renderResult(r, opts = {}) {
     box.append(row);
   });
   state.sent.forEach((_, i) => refreshSent(i));
+  refreshPrinted();
   const resumedN = state.sent.filter((s) => s.rota || s.links).length;
   $("sent-last").textContent = resumedN ? `Retomando de onde parou: ${resumedN} entregador${resumedN > 1 ? "es" : ""} já marcado${resumedN > 1 ? "s" : ""} como enviado${resumedN > 1 ? "s" : ""}.` : "";
   updateSendbar(); updatePlan();   // "Calcular rotas" vira "Recalcular rotas"
@@ -1339,6 +1414,9 @@ function renderResult(r, opts = {}) {
   if (r.manual_moves) $("calc-notes").textContent += ` ${r.manual_moves} parada${r.manual_moves > 1 ? "s" : ""} movida${r.manual_moves > 1 ? "s" : ""} à mão: o equilíbrio pode ter piorado.`;
   kmOnResult();
 }
+
+// Aviso depois de mover: as duas rotas mudam de numeração; só importa a que já estava aberta.
+const reprintText = (codes) => (codes.length ? `Imprima de novo: rota${codes.length > 1 ? "s" : ""} ${codes.join(" e ")}.` : "");
 
 // ---- mover uma parada para outro entregador de moto, com o antes e depois dos dois
 const routeTag = (x) => `Rota ${x.route} (${x.label})`;    // duas rotas podem ter o mesmo nome: o código distingue
@@ -1387,11 +1465,16 @@ async function commitMove({ pv, marked, from, dest }) {
   keep[pv.from] = { rota: false, links: false }; keep[pv.to] = { rota: false, links: false };
   try { await post(`/api/jobs/${state.job}/move`, { stop: pv.stop, to: pv.to, preview: false }); }
   catch (e) { $("sent-last").textContent = e.message; announce(e.message); return; }
+  // as marcas das outras rotas ficam, na assinatura nova do resultado
+  const moved = state.result.drivers.filter((x) => x.index === pv.from || x.index === pv.to).map((x) => x.route);
+  const printed = state.printed.filter((c) => !moved.includes(c)), reprint = moved.filter((c) => state.printed.includes(c));
   const r = await fetchResult();
   renderResult(r, { keepScroll: true });
   state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
+  state.printed = printed; savePrinted(); refreshPrinted();
   [pv.from, pv.to].forEach((k) => document.querySelector(`.driver[data-i="${k}"] .dtoggle`)?.click());
-  $("sent-last").textContent = `Parada movida da ${from} para a ${dest}. As duas rotas foram reordenadas${marked.length ? " e as marcas de envio delas foram desfeitas" : ""}.`;
+  $("sent-last").textContent = [`Parada movida da ${from} para a ${dest}. As duas rotas foram reordenadas${marked.length ? " e as marcas de envio delas foram desfeitas" : ""}.`,
+    reprintText(reprint)].filter(Boolean).join(" ");
   announce($("sent-last").textContent);
 }
 
@@ -1640,7 +1723,7 @@ async function wipe() {
   await api(`/api/jobs/${state.job}`, { method: "DELETE" }).catch(() => {});
   state.job = null; state.okCount = 0; state.result = null; state.texts = []; state.sent = [];
   try { sessionStorage.removeItem(JOB_KEY); } catch {}
-  clearSent(); clearWho(); kmForget();
+  clearSent(); clearWho(); kmForget(); clearPrinted(); clearCalc();
   state.routes.forEach((o) => o.layers.forEach((l) => l.remove())); state.routes = [];
   resetPanels(); show("wipe", false); setHasJob(false); state.lastDiscard = null; zonesOnIngest(); if (typeof riskOnIngest === "function") riskOnIngest();
   setStatus("s1status", "Pronto: lista, nomes, endereços e rotas foram apagados da memória. O elenco salvo neste navegador não foi tocado.", "ok");

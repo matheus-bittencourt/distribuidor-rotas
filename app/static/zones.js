@@ -21,12 +21,14 @@ async function zLoad() {
   try { local = zClean(JSON.parse(localStorage.getItem(ZONES_KEY))); } catch {}
   if (fromServer && fromServer.length) Z.list = fromServer;
   else if (local.length) { Z.list = local; zSave(); }          // zonas da versão anterior (só no navegador): passam para o arquivo
+  return fromServer !== null;
 }
 let zTimer = null;
 function zSave() {
   try { localStorage.setItem(ZONES_KEY, JSON.stringify(Z.list)); } catch {}
   clearTimeout(zTimer);
   zSidesSoon();
+  updatePlan();   // o aviso de cálculo desatualizado aparece e some na hora
   zTimer = setTimeout(async () => {
     const note = $("z-save");
     try { await api("/api/zonas", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ zones: Z.list, centro: Z.centro, require: Z.require, parity: Z.parity, use: Z.use, rules: Z.rules }) }); note.textContent = "Zonas salvas no arquivo data/zonas.json."; note.classList.remove("warnline"); }
@@ -391,7 +393,8 @@ function zonesPayload() {
 }
 
 async function zonesInit(oldCentro) {
-  await zLoad();
+  const fromServer = await zLoad();
+  Z.ready = fromServer;   // com a reserva do navegador os ajustes vêm incompletos: não dá para comparar
   zonesLoaded();
   if (oldCentro && !Z.centro.start) { Z.centro.start = oldCentro; zSave(); }      // saída do Centro guardada pela versão anterior
   $("z-require").checked = Z.require;

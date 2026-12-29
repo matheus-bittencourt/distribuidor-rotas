@@ -238,7 +238,8 @@ a[data-pdf][aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 @keyframes bar-in { from { transform: scaleX(0); } }
 .dact { grid-column: 2 / -1; display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
 button.done { color: var(--ok); border-color: var(--ok); }
-.chip.sent { background: var(--ok-bg); color: var(--ok); border-color: transparent; margin-left: .5rem; white-space: nowrap; display: inline-flex; align-items: center; gap: .2rem; }
+.chip.sent, .chip.printed { margin-left: .5rem; white-space: nowrap; display: inline-flex; align-items: center; gap: .2rem; }
+.chip.sent { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
 /* menu "Mais": sem caixa dentro de caixa, abre por cima da lista */
 .more { position: relative; }
 .more > summary { list-style: none; display: inline-flex; align-items: center; gap: .45rem; min-height: var(--tap); padding: 0 1rem; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-weight: 600; transition: background-color .15s; }
