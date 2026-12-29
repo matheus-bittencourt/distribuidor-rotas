@@ -10,7 +10,7 @@ from pypdf.generic import ArrayObject, ContentStream, DecodedStreamObject, Dicti
 from app import extract as ex
 from app import main, pageink, stamp
 from test_intimacoes import PAGES
-from test_pageink import _dict, formulario, imagem, xobjects
+from test_pageink import _dict, formulario, imagem, stream, xobjects
 from test_zone_groups import _solve
 
 client = TestClient(main.app)
@@ -337,3 +337,143 @@ def test_dois_entregadores_na_mesma_zona_nao_repetem_numero(monkeypatch):
     after = client.get(f"/api/jobs/{jid}/result").json()["drivers"]
     seqs = [x["seq"] for d in after if d["group"] == "Sul" for s in d["stops"] for x in s["deliveries"]]
     assert seqs == [f"{i}/{total}" for i in range(1, total + 1)]
+
+
+# ---------------------------------------------------------------- fontes em que o byte não é a letra
+def _nome(v):
+    return NameObject(f"/{v}")
+
+
+def _para_unicode(mapa, largura):
+    """CMap /ToUnicode: {código: letra}, com códigos de `largura` bytes."""
+    pares = b"".join(b"<%0*X> <%s>\n" % (2 * largura, c, t.encode("utf-16-be").hex().encode()) for c, t in mapa.items())
+    return stream(b"begincmap\n1 begincodespacerange\n<%s> <%s>\nendcodespacerange\n%d beginbfchar\n%sendbfchar\nendcmap\n"
+                  % (b"00" * largura, b"FF" * largura, len(mapa), pares))
+
+
+def _fonte_simples(w, mapa=None, diferencas=None):      # diferencas: [código, nomes..., código, nomes...]
+    f = _dict(Type=_nome("Font"), Subtype=_nome("Type1"), BaseFont=_nome("ABCDEF+Helvetica"))
+    if mapa:
+        f[_nome("ToUnicode")] = w._add_object(_para_unicode(mapa, 1))
+    if diferencas:
+        f[_nome("Encoding")] = _dict(Type=_nome("Encoding"), BaseEncoding=_nome("WinAnsiEncoding"),
+                                     Differences=ArrayObject([NumberObject(v) if isinstance(v, int) else _nome(v) for v in diferencas]))
+    return f
+
+
+def _fonte_identity(w, mapa=None):
+    filha = _dict(Type=_nome("Font"), Subtype=_nome("CIDFontType2"), BaseFont=_nome("ABCDEF+Arial"),
+                  DW=NumberObject(500))
+    f = _dict(Type=_nome("Font"), Subtype=_nome("Type0"), BaseFont=_nome("ABCDEF+Arial"), Encoding=_nome("Identity-H"),
+              DescendantFonts=ArrayObject([w._add_object(filha)]))
+    if mapa:
+        f[_nome("ToUnicode")] = w._add_object(_para_unicode(mapa, 2))
+    return f
+
+
+def _linha(codigos: bytes, x, y, girado=True):
+    m = b"-1 0 0 -1" if girado else b"1 0 0 1"
+    return b"BT /F1 9 Tf %s %.2f %.2f Tm <%s> Tj ET\n" % (m, x, y, codigos.hex().encode())
+
+
+def pagina_com_fonte(fonte, conteudo: bytes, forma="sem"):
+    """forma: "sem" formulário; "solto" (um formulário alheio, longe); "dentro" (a página toda num formulário)."""
+    w = PdfWriter()
+    p = w.add_blank_page(595.27, 847.56)
+    recursos = _dict(Font=_dict(F1=w._add_object(fonte(w))))
+    if forma == "solto":
+        alheio = formulario(b"0 0 5 5 re f")
+        recursos[_nome("XObject")] = _dict(Fm0=w._add_object(alheio))
+        conteudo += b"q 1 0 0 1 20 20 cm /Fm0 Do Q\n"
+    if forma == "dentro":
+        f = formulario(conteudo, resources=recursos)
+        recursos, conteudo = xobjects(Fm0=w._add_object(f)), b"/Fm0 Do\n"
+    p[_nome("Resources")] = recursos
+    p[_nome("Contents")] = w._add_object(stream(conteudo))
+    buf = io.BytesIO()
+    w.write(buf)
+    return PdfReader(io.BytesIO(buf.getvalue())).pages[0]
+
+
+LETRAS = sorted({c for t, _ in BLOCO for c in t})
+CIDS = {c: i + 1 for i, c in enumerate(LETRAS)}
+BLOCO_CID = b"".join(_linha(b"".join(CIDS[c].to_bytes(2, "big") for c in t), 542.8, y) for t, y in BLOCO)
+IDENTITY = lambda w: _fonte_identity(w, {i: c for c, i in CIDS.items()})
+# "#" é o D; 9 a 13 são os algarismos 0 a 4 (sem ler /Differences, "#ESTINATÁRIO" e brancos)
+DIFERENCAS = lambda w: _fonte_simples(w, diferencas=[9, "zero", "one", "two", "three", "four", 35, "D"])
+BLOCO_DIF = b"".join(_linha(t.replace("D", "#").encode("cp1252"), 542.8, y) for t, y in BLOCO)
+ALGARISMOS = bytes([9, 10, 11, 12, 13])
+SUBCONJUNTO = lambda w: _fonte_simples(w, mapa={**{9 + i: str(i) for i in range(5)},
+                                                **{ord(c): c for t, _ in BLOCO for c in t if ord(c) < 128},
+                                                0xC1: "Á"})
+BLOCO_SUB = b"".join(_linha(t.encode("cp1252"), 542.8, y) for t, y in BLOCO)
+
+
+@pytest.mark.parametrize("forma", ["solto", "dentro"])
+@pytest.mark.parametrize("fonte, bloco", [(IDENTITY, BLOCO_CID), (DIFERENCAS, BLOCO_DIF), (SUBCONJUNTO, BLOCO_SUB)],
+                         ids=["identity", "differences", "subconjunto"])
+def test_formulario_nao_muda_a_leitura_das_fontes(fonte, bloco, forma):
+    sem, com_ = pagina_com_fonte(fonte, bloco), pagina_com_fonte(fonte, bloco, forma)
+    assert [r.text for r in stamp.text_runs(sem)] == [t for t, _ in BLOCO]
+    assert stamp.text_runs(com_) == stamp.text_runs(sem)
+    assert stamp.find_slot(sem) is not None and stamp.find_slot(com_) == stamp.find_slot(sem)
+
+
+@pytest.mark.parametrize("forma", ["sem", "solto", "dentro"])
+@pytest.mark.parametrize("fonte, bloco", [(DIFERENCAS, BLOCO_DIF), (SUBCONJUNTO, BLOCO_SUB)],
+                         ids=["differences", "subconjunto"])
+def test_algarismos_com_codigo_de_branco_na_area_impedem(fonte, bloco, forma):
+    p = pagina_com_fonte(fonte, bloco + _linha(ALGARISMOS, 440, 361.5), forma)
+    assert "01234" in [r.text for r in stamp.text_runs(p)]
+    assert stamp.find_slot(p) is None
+
+
+# Sem /ToUnicode nem /Differences não se sabe que letra é; o código não é o do espaço, então pode ter tinta
+SEM_MAPA = {"tab": (_fonte_simples, b"\t\t\t\t"), "quebra": (_fonte_simples, b"\n\n\n\n"),
+            "cr_ff": (_fonte_simples, b"\r\x0c\x0b"), "cid_9": (_fonte_identity, b"\x00\x09\x00\x09"),
+            "cid_32": (_fonte_identity, b"\x00\x20\x00\x20"),
+            "mapeado_para_nada": (lambda w: _fonte_simples(w, mapa={65: ""}), b"AAAA")}
+
+
+@pytest.mark.parametrize("forma", ["sem", "solto", "dentro"])
+@pytest.mark.parametrize("caso", SEM_MAPA)
+def test_texto_que_se_le_como_branco_na_area_impede(caso, forma):
+    fonte, codigos = SEM_MAPA[caso]
+
+    def pagina(y):
+        w_bloco = b"".join(b"BT /F2 9 Tf -1 0 0 -1 %.2f %.2f Tm (%s) Tj ET\n" % (542.8, by, t.encode("cp1252"))
+                           for t, by in BLOCO)
+        return _com_bloco_normal(fonte, w_bloco + _linha(codigos, 440, y), forma)
+
+    assert stamp.find_slot(pagina(361.5)) is None
+    assert stamp.find_slot(pagina(600)) is not None
+
+
+def _com_bloco_normal(fonte, conteudo, forma):
+    """Como pagina_com_fonte, com uma Helvetica comum em /F2 para o bloco do destinatário."""
+    w = PdfWriter()
+    p = w.add_blank_page(595.27, 847.56)
+    comum = _dict(Type=_nome("Font"), Subtype=_nome("Type1"), BaseFont=_nome("Helvetica"),
+                  Encoding=_nome("WinAnsiEncoding"))
+    recursos = _dict(Font=_dict(F1=w._add_object(fonte(w)), F2=w._add_object(comum)))
+    if forma == "solto":
+        recursos[_nome("XObject")] = _dict(Fm0=w._add_object(formulario(b"0 0 5 5 re f")))
+    if forma == "dentro":
+        f = formulario(conteudo, resources=recursos)
+        recursos, conteudo = xobjects(Fm0=w._add_object(f)), b"/Fm0 Do\n"
+    p[_nome("Resources")] = recursos
+    p[_nome("Contents")] = w._add_object(stream(conteudo))
+    buf = io.BytesIO()
+    w.write(buf)
+    return PdfReader(io.BytesIO(buf.getvalue())).pages[0]
+
+
+ESPACOS = {"espaco": (_fonte_simples, b"    "), "nbsp": (lambda w: DIFERENCAS(w), b"\xa0\xa0"),
+           "cid_declarado": (lambda w: _fonte_identity(w, {3: " "}), b"\x00\x03\x00\x03")}
+
+
+@pytest.mark.parametrize("caso", ESPACOS)
+def test_espaco_de_verdade_na_area_nao_impede(caso):
+    fonte, codigos = ESPACOS[caso]
+    bloco = b"".join(b"BT /F2 9 Tf -1 0 0 -1 542.8 %.2f Tm (%s) Tj ET\n" % (y, t.encode("cp1252")) for t, y in BLOCO)
+    assert stamp.find_slot(_com_bloco_normal(fonte, bloco + _linha(codigos, 440, 361.5), "sem")) is not None

@@ -4,7 +4,8 @@ Na página do aviso de recebimento, o bloco do destinatário é impresso de cabe
 janela do envelope. O número vai na linha do rótulo DESTINATÁRIO, à direita dele na leitura, dentro da largura do
 próprio bloco. A posição é medida em cada página; sem o bloco ou sem espaço livre, a página não é carimbada. Espaço
 livre é sem texto, sem imagem e sem desenho (o código de barras), e conferido: o que não dá para ler não é carimbado.
-Texto dentro de formulário (XObject) é medido onde aparece na página.
+Texto dentro de formulário (XObject) é medido onde aparece na página. Texto que se lê como branco sem ser um espaço da
+fonte (letra que não se sabe decodificar) conta como tinta.
 Nada do texto original é coberto, e o arquivo enviado não é alterado. O nome vem sempre depois de "ROTA": solto ao lado
 de DESTINATÁRIO, o nome do entregador parece o de quem recebe.
 """
@@ -14,6 +15,7 @@ from dataclasses import dataclass
 
 from pypdf import PageObject
 from pypdf.generic import ContentStream, DecodedStreamObject, DictionaryObject, FloatObject, NameObject
+from pypdf.generic._font import Font          # a mesma leitura de fonte que o extract_text usa
 
 from . import pageink
 
@@ -34,6 +36,7 @@ class Run:
     y: float
     size: float
     flipped: bool      # de cabeça para baixo (180°)
+    blank: bool = False    # só ocupa lugar: a fonte lê como branco algo que pode ter tinta
 
     @property
     def box(self) -> tuple[float, float, float, float]:
@@ -80,7 +83,7 @@ def _inline_forms(page) -> ContentStream:
     def walk(stream, resources, depth: int) -> None:
         nonlocal drawn
         saved = 0
-        for operands, op in ContentStream(stream, page.pdf).operations:
+        for operands, op in ContentStream(stream, page.pdf, "bytes").operations:      # bytes: a fonte é quem decodifica
             if op == b"q":
                 saved += 1
             elif op == b"Q":
@@ -117,22 +120,73 @@ def _inline_forms(page) -> ContentStream:
     return flat
 
 
+def _run(text: str, cm, tm, size: float, blank: bool = False) -> Run:
+    a, b, c, d, e, f = tm
+    A, B, C, D, E, F = cm
+    sx, sy = a * A + b * C, a * B + b * D
+    return Run(text, e * A + f * C + E, e * B + f * D + F, size * (sx * sx + sy * sy) ** 0.5,
+               sx < 0 and abs(sx) > abs(sy), blank)
+
+
+def _unread(font: Font | None, string) -> list[bool]:
+    """Para cada letra da string: se lê como branco sem ser um espaço que a fonte declara."""
+    raw = bytes(getattr(string, "original_bytes", string))
+    if font is None:
+        codes, two_bytes = [(c, c) for c in raw.decode("latin-1")], False
+    elif isinstance(font.encoding, str):                  # Identity-H e afins
+        codes, two_bytes = [(c, c) for c in raw.decode(font.encoding, "replace")], True
+    else:
+        codes, two_bytes = [(chr(x), font.encoding.get(x, chr(x))) for x in raw], False
+    out = []
+    for code, char in codes:
+        mapping = font.character_map if font else {}
+        read = "".join(mapping.get(c, c) for c in char)
+        # em fonte de dois bytes, só o /ToUnicode diz qual código é o espaço
+        space = read in (" ", "\xa0") and (not two_bytes or code in mapping)
+        out.append(not read.strip() and not space)
+    return out
+
+
+def _watch_blanks(resources, found: list[Run]):
+    """visitor_operand_after que junta em `found` o que o extract_text jogaria fora por parecer branco."""
+    font, size = None, 12.0
+    saved: list = []
+
+    def watch(op, operands, cm, tm):
+        nonlocal font, size
+        if op == b"q":
+            saved.append((font, size))
+        elif op == b"Q" and saved:
+            font, size = saved.pop()
+        elif op == b"Tf":
+            name = operands[0]
+            known = "/Font" in resources and name in resources["/Font"]
+            font = Font.from_font_resource(resources["/Font"][name]) if known else None
+            size = float(operands[1])
+        elif op in (b"Tj", b"TJ", b"'", b'"'):
+            strings = operands[0] if op == b"TJ" else operands[-1:]
+            unread = [u for x in strings if isinstance(x, (str, bytes)) and not isinstance(x, NameObject)
+                      for u in _unread(font, x)]
+            if any(unread):
+                found.append(_run("0" * len(unread), cm, tm, size, blank=True))
+
+    return watch
+
+
 def text_runs(page) -> list[Run]:
     out: list[Run] = []
 
     def visit(text, cm, tm, _font, size):
-        if not text.strip():
-            return
-        a, b, c, d, e, f = tm
-        A, B, C, D, E, F = cm
-        sx, sy = a * A + b * C, a * B + b * D
-        out.append(Run(text.strip(), e * A + f * C + E, e * B + f * D + F, size * (sx * sx + sy * sy) ** 0.5,
-                       sx < 0 and abs(sx) > abs(sy)))
+        if text.strip():
+            out.append(_run(text.strip(), cm, tm, size))
 
     if _has_forms(page):
-        page.extract_xform_text(_inline_forms(page), orientations=(0, 90, 180, 270), visitor_text=visit)
+        flat = _inline_forms(page)
+        page.extract_xform_text(flat, orientations=(0, 90, 180, 270), visitor_text=visit,
+                                visitor_operand_after=_watch_blanks(flat["/Resources"], out))
     else:
-        page.extract_text(visitor_text=visit)
+        resources = page["/Resources"] if "/Resources" in page else {}
+        page.extract_text(visitor_text=visit, visitor_operand_after=_watch_blanks(resources, out))
     return out
 
 
@@ -147,7 +201,7 @@ def find_slot(page) -> Slot | None:
         return None
     for label in (r for r in runs if r.flipped and r.text.upper().startswith("DESTINAT")):
         # linhas do bloco: alinhadas com o rótulo e logo "abaixo" dele na leitura (acima na página)
-        block = [r for r in runs if r.flipped and abs(r.x - label.x) <= 3 and 5 < r.y - label.y <= 60]
+        block = [r for r in runs if r.flipped and not r.blank and abs(r.x - label.x) <= 3 and 5 < r.y - label.y <= 60]
         if len(block) < 2:
             continue
         start, end = label.box[0] - GAP, min(r.box[0] for r in block)
