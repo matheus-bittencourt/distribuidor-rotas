@@ -2,7 +2,8 @@
 código de barras. Na dúvida, conta como visível; o que não dá para verificar vira None.
 
 As caixas saem nas coordenadas do próprio conteúdo da página, as mesmas do texto em `stamp.text_runs`: MediaBox fora de
-0,0 e /Rotate não mudam nada. O recorte é ignorado, para errar do lado seguro.
+0,0 e /Rotate não mudam nada. O recorte é ignorado, para errar do lado seguro. Só o branco exato nos espaços de cor do
+aparelho (cinza, RGB, CMYK) é invisível.
 """
 from __future__ import annotations
 
@@ -21,9 +22,10 @@ _UNIT = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]      # onde uma imagem 
 _FILL = {b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"}
 _STROKE = {b"S", b"s", b"B", b"B*", b"b", b"b*"}
 _CLOSE = {b"s", b"b", b"b*"}
-_WHITE = {b"g": [1.0], b"rg": [1.0, 1.0, 1.0], b"k": [0.0, 0.0, 0.0, 0.0]}
+_WHITE = {"/DeviceGray": [1.0], "/DeviceRGB": [1.0, 1.0, 1.0], "/DeviceCMYK": [0.0, 0.0, 0.0, 0.0]}
+_SHORT = {b"g": "/DeviceGray", b"rg": "/DeviceRGB", b"k": "/DeviceCMYK"}      # G, RG, K: o mesmo, para o traço
 _POINTS = {b"l": 1, b"c": 3, b"v": 2, b"y": 2}               # pontos que cada trecho traz
-_SKIP_FLAGS = 2 | 32                                          # anotação Hidden ou NoView
+_HIDDEN, _PRINT, _NOVIEW = 2, 4, 32                          # bits de /F numa anotação
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,8 @@ class _State:
     ctm: tuple = _IDENTITY
     fill_white: bool = False          # a cor inicial é preto
     stroke_white: bool = False
+    fill_space: str | None = "/DeviceGray"      # None = espaço que não se sabe ler
+    stroke_space: str | None = "/DeviceGray"
     width: float = 1.0
 
 
@@ -56,10 +60,20 @@ def _annotations(annots, out: list[Box]) -> None:
     for ref in annots:
         a = ref.get_object()
         flags = int(a["/F"]) if "/F" in a else 0
-        if a.get("/Subtype") in ("/Link", "/Popup") or flags & _SKIP_FLAGS:
+        # NoView com Print some da tela mas sai no papel. Sem Print não sairia; continua contando, por segurança.
+        unseen = flags & _HIDDEN or (flags & _NOVIEW and not flags & _PRINT)
+        if a.get("/Subtype") in ("/Link", "/Popup") or unseen:
             continue
         x0, y0, x1, y1 = (float(v) for v in a["/Rect"])
         out.append(_bbox([(x0, y0), (x1, y1)]))
+
+
+def _device(space, resources) -> str | None:
+    """O próprio espaço, se for um do aparelho e os recursos não o trocarem por outro (/DefaultRGB e afins)."""
+    if space not in _WHITE:
+        return None
+    named = resources["/ColorSpace"] if "/ColorSpace" in resources else {}
+    return None if "/Default" + space[len("/Device"):] in named else str(space)
 
 
 def _walk(stream, resources, state: _State, page, depth: int, out: list[Box]) -> None:
@@ -81,14 +95,19 @@ def _walk(stream, resources, state: _State, page, depth: int, out: list[Box]) ->
             extra = resources["/ExtGState"][operands[0]]
             if "/LW" in extra:
                 state = replace(state, width=abs(float(extra["/LW"])))
-        elif op in _WHITE:
-            state = replace(state, fill_white=[float(v) for v in operands] == _WHITE[op])
-        elif op.lower() in _WHITE:          # G, RG, K: o mesmo, para o traço
-            state = replace(state, stroke_white=[float(v) for v in operands] == _WHITE[op.lower()])
-        elif op in (b"cs", b"sc", b"scn"):  # espaço de cor, padrão: não se sabe a cor, conta como visível
-            state = replace(state, fill_white=False)
-        elif op in (b"CS", b"SC", b"SCN"):
-            state = replace(state, stroke_white=False)
+        elif op.lower() in _SHORT:
+            space, side = _SHORT[op.lower()], "stroke" if op.isupper() else "fill"
+            white = [float(v) for v in operands] == _WHITE[space]
+            state = replace(state, **{f"{side}_white": white, f"{side}_space": _device(space, resources)})
+        elif op.lower() == b"cs":            # trocar de espaço volta à cor inicial dele, que não é branca
+            side = "stroke" if op.isupper() else "fill"
+            state = replace(state, **{f"{side}_white": False, f"{side}_space": _device(operands[0], resources)})
+        elif op.lower() in (b"sc", b"scn"):
+            side = "stroke" if op.isupper() else "fill"
+            space = _device(getattr(state, f"{side}_space"), resources)
+            white = (space is not None and all(isinstance(v, (int, float)) for v in operands)
+                     and [float(v) for v in operands] == _WHITE[space])
+            state = replace(state, **{f"{side}_white": white})
         elif op == b"m":
             x, y = (float(v) for v in operands)
             start = current = _apply(state.ctm, x, y)

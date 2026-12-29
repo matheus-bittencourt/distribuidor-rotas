@@ -10,7 +10,7 @@ from pypdf.generic import ArrayObject, ContentStream, DecodedStreamObject, Dicti
 from app import extract as ex
 from app import main, pageink, stamp
 from test_intimacoes import PAGES
-from test_pageink import formulario, imagem, xobjects
+from test_pageink import _dict, formulario, imagem, xobjects
 from test_zone_groups import _solve
 
 client = TestClient(main.app)
@@ -167,6 +167,79 @@ def _explode(*_a, **_k):
 def test_conteudo_que_nao_da_para_ler_impede(monkeypatch):
     monkeypatch.setattr(pageink, "ContentStream", _explode)
     assert stamp.find_slot(com(b"")) is None
+
+
+FONTE = _dict(Font=_dict(F1=_dict(Type=NameObject("/Font"), Subtype=NameObject("/Type1"),
+                                  BaseFont=NameObject("/Helvetica"))))
+TEXTO = b"BT /F1 9 Tf 1 0 0 1 0 0 Tm (8412 0937) Tj ET"
+
+
+def texto_em_formulario(como, x, y):
+    """O texto desenhado num formulário e levado até (x, y)."""
+    pelo_cm = b"q 1 0 0 1 %d %d cm /Fm0 Do Q" % (x, y)
+    if como == "matrix":
+        return com(b"/Fm0 Do", Fm0=formulario(TEXTO, matrix=(1, 0, 0, 1, x, y), resources=FONTE))
+    if como == "cm":
+        return com(pelo_cm, Fm0=formulario(TEXTO, resources=FONTE))
+    if como == "aninhado":
+        dentro = formulario(TEXTO, matrix=(1, 0, 0, 1, 0, y), resources=FONTE)
+        return com(b"/Fm0 Do", Fm0=formulario(b"/In Do", matrix=(1, 0, 0, 1, x, 0), resources=xobjects(In=dentro)))
+    p = com(pelo_cm, Fm0=formulario(TEXTO))                 # sem recursos: usa a fonte da página (F1)
+    return p
+
+
+@pytest.mark.parametrize("como", ["matrix", "cm", "aninhado", "sem_recursos"])
+def test_texto_de_formulario_e_visto_onde_aparece(como):
+    perto, longe = texto_em_formulario(como, 380, 355), texto_em_formulario(como, 100, 600)
+    run = next(r for r in stamp.text_runs(perto) if r.text.startswith("8412"))
+    assert (run.x, run.y, run.size, run.flipped) == (380, 355, 9, False)
+    assert stamp.find_slot(perto) is None
+    assert stamp.find_slot(longe) is not None
+
+
+@pytest.mark.parametrize("matrix, dentro", [
+    ((1, 0, 0, 1, 0, 0), AR),
+    ((-1, 0, 0, -1, 595, 847), [(t, 595 - x, 847 - y, False) for t, x, y, _ in AR]),     # em pé dentro, girado fora
+])
+def test_pagina_inteira_dentro_de_um_formulario_tem_o_mesmo_lugar(matrix, dentro):
+    esperado = stamp.find_slot(PdfReader(io.BytesIO(pdf([AR]))).pages[0])
+    w = PdfWriter()
+    origem = w.add_page(PdfReader(io.BytesIO(pdf([dentro]))).pages[0])
+    f = formulario(origem["/Contents"].get_object().get_data(), matrix=matrix, resources=origem["/Resources"])
+    p = w.add_blank_page(595.27, 847.56)
+    p[NameObject("/Resources")] = xobjects(Fm0=w._add_object(f))
+    s = DecodedStreamObject()
+    s.set_data(b"/Fm0 Do")
+    p[NameObject("/Contents")] = w._add_object(s)
+    achado = stamp.find_slot(p)
+    assert achado is not None
+    assert (achado.start, achado.end, achado.y) == pytest.approx((esperado.start, esperado.end, esperado.y))
+
+
+def test_formulario_que_se_chama_sem_fim_impede():
+    w = PdfWriter()
+    p = w.add_page(PdfReader(io.BytesIO(pdf([AR]))).pages[0])
+    f = formulario(b"/Eu Do " * 50)
+    ref = w._add_object(f)
+    f[NameObject("/Resources")] = xobjects(Eu=ref)
+    p["/Resources"].get_object()[NameObject("/XObject")] = xobjects(Eu=ref)["/XObject"]
+    s = DecodedStreamObject()
+    s.set_data(p["/Contents"].get_object().get_data() + b"/Eu Do\n")
+    p[NameObject("/Contents")] = w._add_object(s)
+    assert stamp.find_slot(p) is None
+
+
+def test_formularios_que_se_multiplicam_impedem_sem_travar():
+    w = PdfWriter()
+    p = w.add_page(PdfReader(io.BytesIO(pdf([AR]))).pages[0])
+    ref = w._add_object(formulario(b"0 0 m"))
+    for _ in range(6):                                 # 40 ^ 6 desenhos se alguém percorresse todos
+        ref = w._add_object(formulario(b"/F Do " * 40, resources=xobjects(F=ref)))
+    p["/Resources"].get_object()[NameObject("/XObject")] = xobjects(F=ref)["/XObject"]
+    s = DecodedStreamObject()
+    s.set_data(p["/Contents"].get_object().get_data() + b"/F Do\n")
+    p[NameObject("/Contents")] = w._add_object(s)
+    assert stamp.find_slot(p) is None
 
 
 def operadores(page):

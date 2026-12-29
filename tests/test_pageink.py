@@ -102,12 +102,44 @@ def test_branco_explicito_nao_conta(data):
     b"q 1 g Q 0 0 5 5 re f",                                                       # Q devolve o preto
     b"1 g /CS0 cs 1 scn 0 0 5 5 re f",                                             # espaço de cor: não se sabe
     b"1 g /Pattern cs /P0 scn 0 0 5 5 re f",
-    b"1 g /DeviceRGB cs 1 1 1 sc 0 0 5 5 re f",
+    b"1 g /DeviceRGB cs 0 0 5 5 re f",                                             # cs volta ao preto
+    b"1 G /DeviceGray CS 0 0 5 5 re S",
+    b"/DeviceRGB cs 1 1 0 sc 0 0 5 5 re f",
+    b"/DeviceRGB cs q /DeviceRGB cs 1 1 1 sc Q 0 0 5 5 re f",                      # Q devolve a cor
+    b"/CS0 cs 1 sc 0 0 5 5 re f",                                                  # espaço com nome: não se sabe
+    b"/Pattern cs /P0 scn 0 0 5 5 re f",
+    b"/DeviceGray cs /P0 scn 0 0 5 5 re f",
     b"1 g 0 0 5 5 re S",                                                           # o branco é só do preenchimento
     b"1 G 0 0 5 5 re B",                                                           # traço branco, miolo preto
 ])
 def test_o_resto_das_cores_conta(data):
     assert caixas(data)
+
+
+@pytest.mark.parametrize("data", [
+    b"/DeviceGray cs 1 sc 0 0 5 5 re f", b"/DeviceRGB cs 1 1 1 sc 0 0 5 5 re f", b"/DeviceRGB cs 1 1 1 scn 0 0 5 5 re f",
+    b"/DeviceCMYK cs 0 0 0 0 sc 0 0 5 5 re f", b"/DeviceRGB CS 1 1 1 SC 0 0 5 5 re S",
+    b"/DeviceCMYK CS 0 0 0 0 SCN 0 0 5 5 re S", b"1 sc 0 0 5 5 re f",              # o espaço inicial é o cinza
+    b"1 1 1 rg 0 0 0 rg 1 1 1 sc 0 0 5 5 re f",                                    # rg também escolhe o espaço
+    b"/DeviceRGB cs q /CS0 cs Q 1 1 1 sc 0 0 5 5 re f",                            # Q devolve o espaço
+])
+def test_branco_exato_por_espaco_de_cor_do_aparelho_nao_conta(data):
+    assert caixas(data) == []
+
+
+@pytest.mark.parametrize("nome, data", [
+    ("DefaultGray", b"/DeviceGray cs 1 sc 0 0 5 5 re f"),
+    ("DefaultRGB", b"/DeviceRGB cs 1 1 1 sc 0 0 5 5 re f"),
+    ("DefaultCMYK", b"/DeviceCMYK CS 0 0 0 0 SC 0 0 5 5 re S"),
+])
+def test_espaco_remapeado_nos_recursos_conta(nome, data):
+    res = _dict(ColorSpace=_dict(**{nome: NameObject("/CS0")}))
+    assert caixas(data, resources=res)
+
+
+def test_espaco_remapeado_so_dentro_do_formulario():
+    f = formulario(b"1 1 1 sc 0 0 5 5 re f", resources=_dict(ColorSpace=_dict(DefaultRGB=NameObject("/CS0"))))
+    assert caixas(b"/DeviceRGB cs /F0 Do", resources=xobjects(F0=f))
 
 
 def test_imagem_e_o_quadrado_unitario_transformado():
@@ -188,9 +220,10 @@ def _anotada(subtype="/Stamp", flags=None, rect=(440, 380, 380, 350)):
 def test_anotacao_visivel_conta():
     assert pageink.boxes(_anotada()) == [(380, 350, 440, 380)]
     assert pageink.boxes(_anotada(flags=4)) == [(380, 350, 440, 380)]              # só "imprimir"
+    assert pageink.boxes(_anotada(flags=36)) == [(380, 350, 440, 380)]             # NoView, mas sai no papel
 
 
-@pytest.mark.parametrize("p", [_anotada("/Link"), _anotada("/Popup"), _anotada(flags=2), _anotada(flags=32)])
+@pytest.mark.parametrize("p", [_anotada("/Link"), _anotada("/Popup"), _anotada(flags=2), _anotada(flags=32), _anotada(flags=38)])
 def test_link_popup_e_anotacao_escondida_nao_contam(p):
     assert pageink.boxes(p) == []
 
