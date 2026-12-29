@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from . import addrmemory, driverstore, jobs, kmlog, parity, pedestrian, riskzones, stamp, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
-from .extract import COLUMN_LABELS, NeedMapping, extract, llm_provider, to_query
+from .extract import COLUMN_LABELS, NeedMapping, check_city, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
 from .links import build_links
 from .models import ExtractReport, pending_unread
@@ -575,6 +575,15 @@ def job_delete(job_id: str):
 _COORDS = re.compile(r"(-?\d{1,2}[.,]\d+)\s*[,; ]\s*(-?\d{1,3}[.,]\d+)")
 
 
+def _locate(stops, retry: bool = False) -> None:
+    """Procura no mapa a pedido do operador. Sem localizador (mapa não instalado, modo isolado), diz o motivo."""
+    try:
+        geocode_stops(stops, retry=retry)
+    except Exception as exc:
+        raise HTTPException(503, f"Não foi possível usar o localizador de endereços ({exc}). Nada foi mudado: "
+                                 "tente de novo ou use coordenadas.")
+
+
 @app.patch("/api/jobs/{job_id}/stops/{stop_id}")
 def patch_stop(job_id: str, stop_id: int, body: StopPatch):
     job = _job(job_id)
@@ -584,6 +593,7 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
     if stop.unread and body.address is not None and not body.address.strip():
         # o endereço vazio viraria só "Porto Alegre, RS" e a intimação iria para o centro da cidade
         raise HTTPException(400, "Digite o endereço que está na página.")
+    before = dict(vars(stop))
     if body.name is not None:
         stop.name = body.name.strip() or stop.name
     if body.risk:
@@ -612,7 +622,12 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
     elif body.address is not None:
         stop.address, stop.query, stop.status = body.address.strip(), to_query(body.address), "pendente"
         stop.cep = find_cep(stop.address)
-        geocode_stops([stop])
+        if not check_city(stop, stop.address):
+            try:
+                _locate([stop])
+            except HTTPException:
+                vars(stop).update(before)      # senão ficaria "pendente": fora da revisão, da trava e do PDF de fora
+                raise
         if stop.status == "ok":
             addrmemory.remember(stop.src_query, stop.lat, stop.lon)    # o texto ORIGINAL da lista passa a valer
         riskzones.forget(stop)
@@ -668,7 +683,7 @@ def addr_memory_forget():
 @app.post("/api/jobs/{job_id}/regeocode")
 def regeocode(job_id: str):
     job = _job(job_id)
-    geocode_stops(job.stops, retry=True)
+    _locate(job.stops, retry=True)
     riskzones.apply(job.stops)
     _drop_apart(job.stops)
     return _summary(job)

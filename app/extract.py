@@ -436,6 +436,17 @@ def other_city(address: str) -> str | None:
     return m.group(1).title() if m else None
 
 
+def check_city(stop: Stop, address: str) -> bool:
+    """Confere a cidade do endereço que a entrega acaba de receber (da lista ou da revisão). De outra cidade, fica na
+    revisão e sem posição: a busca, só na capital, acharia a rua de mesmo nome em Porto Alegre. True = é de outra."""
+    stop.city = other_city(address) or ""
+    if stop.city:
+        stop.status, stop.reason = "revisar", f"fora de Porto Alegre ({stop.city}): entregas só na capital"
+        stop.lat = stop.lon = None
+        stop.note = ""
+    return bool(stop.city)
+
+
 def _to_stops(entries: list[RawEntry], rep: ExtractReport) -> list[Stop]:
     stops: list[Stop] = []
     seen: set[str] = set()
@@ -449,9 +460,7 @@ def _to_stops(entries: list[RawEntry], rep: ExtractReport) -> list[Stop]:
         display = e.address + (f" ({e.complement})" if e.complement else "")
         s = Stop(id=len(stops), name=e.name or "(sem nome)", address=display,
                  query=to_query(e.query or e.address), code=e.code, pages=list(e.pages), cep=find_cep(e.address))
-        city = other_city(e.address)
-        if city:
-            s.status, s.reason = "revisar", f"fora de Porto Alegre ({city}): entregas só na capital"
+        check_city(s, e.address)
         stops.append(s)
     rep.duplicates = dup
     if dup:

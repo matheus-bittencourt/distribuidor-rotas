@@ -172,8 +172,9 @@ async function init() {
   twoStep($("wipe-end"), "Confirmar: apagar tudo", wipe);
   initPresets();
   $("regeo").addEventListener("click", async () => {
-    $("regeo").disabled = true;
-    try { await post(`/api/jobs/${state.job}/regeocode`, {}); await refresh(); } finally { $("regeo").disabled = false; }
+    $("regeo").disabled = true; setStatus("regeo-error", "");
+    try { await post(`/api/jobs/${state.job}/regeocode`, {}); await refresh(); }
+    catch (e) { setStatus("regeo-error", e.message, "err"); } finally { $("regeo").disabled = false; }
   });
   $("copy-fallback").addEventListener("close", (e) => {
     const dlg = e.target, fn = dlg._onPasted; dlg._onPasted = null;

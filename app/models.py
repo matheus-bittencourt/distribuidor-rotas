@@ -22,6 +22,7 @@ class Stop:
     src: int = 0            # de qual arquivo enviado veio (posição na lista de envio)
     file: str = ""          # nome desse arquivo
     cep: str = ""           # CEP citado na lista (8 algarismos), usado pelo mapa offline
+    city: str = ""          # cidade fora de Porto Alegre citada no endereço: nunca é procurada no mapa
     note: str = ""          # aviso para conferir a posição (ex.: rua deduzida pelo CEP)
     risk: str = ""          # zona de risco que pegou esta entrega (riskzones.py)
     risk_pick: str = ""     # decisão da revisão, só para o dia: "incluir" | "excluir"

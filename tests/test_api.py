@@ -124,3 +124,78 @@ def test_km_tolerance_is_accepted_and_reported():
     assert client.get("/api/config").json()["km_tolerance"] == 0.15
     assert _solve_total(jid)["km_tolerance"] == 0.15
     assert _solve_total(jid, km_tolerance=None)["km_tolerance"] is None
+
+
+# ------------------------------------------------------------------ endereço de outra cidade e localizador fora do ar
+
+FORA = "fora de Porto Alegre (Canoas): entregas só na capital"
+
+
+def _patch(jid, sid, status=200, **body):
+    r = client.patch(f"/api/jobs/{jid}/stops/{sid}", json=body)
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+def _upload(csv):
+    jid = client.post("/api/upload", files={"file": ("l.csv", csv.encode(), "text/csv")}).json()["job_id"]
+    for _ in range(50):
+        if client.get(f"/api/jobs/{jid}").json()["state"] in ("revisao", "erro"):
+            return jid
+        time.sleep(0.1)
+    raise AssertionError("ingestão não terminou")
+
+
+def test_outra_cidade_digitada_na_revisao_fica_na_revisao():
+    jid, j = _job()
+    sid = j["review"][0]["id"]
+    s = _patch(jid, sid, address="Rua Exemplo, 10, Canoas/RS")
+    assert (s["status"], s["reason"], s["lat"], s["address"]) == ("revisar", FORA, None, "Rua Exemplo, 10, Canoas/RS")
+    client.post(f"/api/jobs/{jid}/regeocode")
+    (s,) = client.get(f"/api/jobs/{jid}").json()["review"]
+    assert (s["reason"], s["lat"]) == (FORA, None)
+    assert _patch(jid, sid, address="Rua Exemplo, 10, Porto Alegre/RS")["status"] == "ok"     # cidade corrigida
+
+
+def test_entrega_ja_localizada_sai_do_mapa_com_endereco_de_outra_cidade():
+    jid, _ = _job()
+    assert _patch(jid, 0, address="Rua Exemplo, 10 - Canoas")["lat"] is None
+    assert _patch(jid, 0, address="Rua Exemplo, 10")["status"] == "ok"
+    assert _patch(jid, 0, address="Rua Canoas, 5")["status"] == "ok"        # nome de rua, não cidade
+
+
+def test_localizar_de_novo_mantem_na_revisao_a_de_outra_cidade():
+    jid = _upload("ENDEREÇO;NOME;COD_RASTREIO\nRua dos Andradas, 100;Ana;B1\nRua A, 10, Canoas/RS;Bia;B2\n")
+    antes = client.get(f"/api/jobs/{jid}").json()["review"]
+    assert [s["reason"] for s in antes] == [FORA]
+    client.post(f"/api/jobs/{jid}/regeocode")
+    assert client.get(f"/api/jobs/{jid}").json()["review"] == antes
+    s = _patch(jid, 1, coords="-30.0346, -51.2177")
+    assert (s["status"], s["precision"]) == ("ok", "manual")                # coordenadas coladas continuam valendo
+
+
+def _sem_localizador(monkeypatch):
+    from app import geocode
+
+    def falha():
+        raise RuntimeError("mapa offline não instalado")
+    monkeypatch.setattr(geocode, "make_geocoder", falha)
+
+
+def test_sem_localizador_a_entrega_volta_a_ser_o_que_era(monkeypatch):
+    jid, _ = _job()
+    antes = client.get(f"/api/jobs/{jid}/stops").json()
+    _sem_localizador(monkeypatch)
+    for s in antes:                                     # uma localizada e uma na revisão
+        erro = _patch(jid, s["id"], 503, name="Outro", address="Rua Exemplo, 10")["detail"]
+        assert "localizador" in erro and "mapa offline não instalado" in erro
+    assert client.get(f"/api/jobs/{jid}/stops").json() == antes
+
+
+def test_localizar_de_novo_sem_localizador_explica_o_erro(monkeypatch):
+    jid, _ = _job()
+    antes = client.get(f"/api/jobs/{jid}/stops").json()
+    _sem_localizador(monkeypatch)
+    r = client.post(f"/api/jobs/{jid}/regeocode")
+    assert r.status_code == 503 and "mapa offline não instalado" in r.json()["detail"]
+    assert client.get(f"/api/jobs/{jid}/stops").json() == antes
