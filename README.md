@@ -100,8 +100,8 @@ Rua y, 543;Alberto Jota;BR00123POA
 ## PDF de intimações
 
 Cada página do PDF tem um destino: intimação lida, não lida, repetida (mesmo código de rastreio) ou em branco (sem
-texto, imagem ou desenho). O relatório da leitura diz quais páginas estão em branco; a que não puder ser verificada não
-conta como em branco.
+texto, imagem ou desenho). O relatório da leitura diz quais páginas estão em branco; a que não puder ser verificada
+não conta como em branco.
 
 - **Não lida** (sem endereço, ou página que não se liga a nenhuma intimação): entra na revisão como
   “(não lida, página 12)”, com o motivo “não lida: veja a página e digite o endereço” e o link **ver no PDF
@@ -345,5 +345,7 @@ app/extract.py    leitura, modelos, IA       app/zones.py     zonas de Porto Ale
 app/templates.py  formatos salvos            app/matrix.py    tempos (estimativa / OSRM)
 app/geocode.py    endereço → coordenadas     app/links.py     links do Maps fragmentados
 app/jobs.py       estado em memória          app/main.py      API + páginas estáticas
+app/intimacoes.py dono de cada página        app/stamp.py     número no envelope
+app/pageink.py    desenhos e imagens visíveis de uma página
 scripts/          amostras fictícias, teste ponta a ponta (e2e_api.py) e teste de fumaça do executável (smoke_exe.py)
 ```
