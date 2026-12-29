@@ -69,9 +69,10 @@ class Word:
 
 
 class _Font:
-    """O que cada código de uma fonte põe na página: (é espaço, não se sabe ler, avanço mínimo, avanço máximo, tinta).
+    """O que cada código de uma fonte põe na página: (é espaço, não se sabe ler, avanço mínimo, avanço máximo, caixa).
 
-    Medidas em corpos. Sem a largura na fonte, o avanço fica entre zero e uma largura folgada.
+    Medidas em corpos; a caixa (x0, y0, x1, y1) é a da tinta, a partir de onde a letra começa. Sem a largura na fonte,
+    o avanço fica entre zero e uma largura folgada.
     """
 
     two_bytes = False
@@ -84,31 +85,81 @@ class _Font:
         self.encoding, self.mapping, self.widths = {}, {}, {}
         self.default = None                     # largura dos códigos fora da tabela, quando o arquivo a declara
         self.scale, self.bottom, self.top = 0.001, -0.2, 0.75
+        self.type3 = resource is not None and resource.get("/Subtype") == "/Type3"
+        self.box = None                         # Type3: a caixa que contém qualquer letra da fonte, se declarada
         if resource is None:
             return
         font = Font.from_font_resource(resource)
         self.encoding, self.mapping = font.encoding, font.character_map
         self.two_bytes = isinstance(font.encoding, str)      # Identity-H e afins
         named = resource["/Encoding"] if "/Encoding" in resource else None
+        owner = resource                        # quem tem o /FontDescriptor
         if resource.get("/Subtype") == "/Type0":
             if isinstance(named, str) and named.endswith("-V"):
                 raise ValueError("escrita vertical")
+            owner = resource["/DescendantFonts"][0].get_object()
             if named == "/Identity-H":          # nos outros mapas o código não é o índice da tabela de larguras
                 self.widths = font.character_widths
-                child = resource["/DescendantFonts"][0].get_object()
-                self.default = float(child["/DW"]) if "/DW" in child else 1000.0
-        elif resource.get("/Subtype") == "/Type3":
+                self.default = float(owner["/DW"]) if "/DW" in owner else 1000.0
+        elif self.type3:
             # o pypdf não lê as larguras de toda Type3, nem a matriz, que diz quanto elas valem
-            matrix = pageink._matrix(resource["/FontMatrix"])
+            self.matrix = matrix = pageink._matrix(resource["/FontMatrix"])
             first = int(resource["/FirstChar"])
             self.widths = {chr(first + i): w for i, w in enumerate(resource["/Widths"])}
             self.scale = abs(matrix[0])
-            bbox = [float(v) * matrix[3] for v in resource["/FontBBox"]]
-            self.bottom, self.top = min(self.bottom, bbox[1], bbox[3]), max(self.top, bbox[1], bbox[3])
+            self.box = self._scaled(resource["/FontBBox"] if "/FontBBox" in resource else ())
+            self.names = self._glyph_names(named)
+            return
         else:
             self.widths = font.character_widths
-            descriptor = resource["/FontDescriptor"] if "/FontDescriptor" in resource else {}
-            self.default = float(descriptor["/MissingWidth"]) if "/MissingWidth" in descriptor else None
+        descriptor = owner["/FontDescriptor"] if "/FontDescriptor" in owner else {}
+        read = "/Widths" in resource and any(len(k) == 1 for k in self.widths)       # o pypdf recusa tabela com defeito
+        if owner is resource and read and "/MissingWidth" in descriptor:
+            self.default = float(descriptor["/MissingWidth"])
+        self._heights(descriptor)
+
+    def _heights(self, descriptor) -> None:
+        """Altura das letras: a estimativa ou, se for maior, a que a fonte declara."""
+        up, down = (float(descriptor[k]) if k in descriptor else 0.0 for k in ("/Ascent", "/Descent"))
+        if not up and not down and "/FontBBox" in descriptor:
+            # só na falta das duas: nas fontes comuns a caixa é bem maior que as letras
+            _, down, _, up = (float(v) for v in descriptor["/FontBBox"])
+        # há quem escreva /Descent sem o sinal
+        self.bottom, self.top = min(self.bottom, -abs(down) / 1000), max(self.top, up / 1000)
+
+    def _scaled(self, corners) -> tuple | None:
+        """Caixa de uma Type3 em corpos; None se faltar ou não tiver área ([0 0 0 0] quer dizer "não sei")."""
+        if len(corners) != 4:
+            return None
+        x0, y0, x1, y1 = (float(v) for v in corners)
+        if x0 == x1 or y0 == y1:
+            return None
+        return pageink._bbox([pageink._apply(self.matrix, x, y) for x in (x0, x1) for y in (y0, y1)])
+
+    @staticmethod
+    def _glyph_names(encoding) -> dict[str, str]:
+        """Type3: o nome do desenho de cada código, pelas /Differences."""
+        names, code = {}, 0
+        known = isinstance(encoding, DictionaryObject) and "/Differences" in encoding
+        for item in encoding["/Differences"] if known else ():
+            if isinstance(item, str):
+                names[chr(code)] = item
+                code += 1
+            else:
+                code = int(item)
+        return names
+
+    def _drawn_box(self, code: str) -> tuple:
+        """Caixa de uma letra Type3: a da fonte ou, sem ela, a que o operador d1 do desenho declara."""
+        if self.box is not None:
+            return self.box
+        procs = self.resource["/CharProcs"]
+        if self.names.get(code) in procs:
+            operations = ContentStream(procs[self.names[code]], None).operations
+            box = self._scaled(next((operands[2:] for operands, op in operations if op == b"d1"), ()))
+            if box is not None:
+                return box
+        raise ValueError("letra Type3 sem tamanho declarado")
 
     def codes(self, raw: bytes) -> list[str]:
         if not self.two_bytes:
@@ -127,7 +178,13 @@ class _Font:
             guess = 1.0 if unread else min(1.0, sum(_em(c) for c in read))
             width = self.widths.get(code, self.default)
             low, high = (0.0, guess) if width is None else (float(width) * self.scale,) * 2
-            self.glyphs[code] = space, unread, low, high, high or guess       # largura zero também pode ter tinta
+            box = 0.0, self.bottom, high or guess, self.top       # largura zero também pode ter tinta
+            if self.type3 and not space:
+                x0, y0, x1, y1 = self._drawn_box(code)
+                if width is None:
+                    high = max(high, x1)
+                box = min(box[0], x0), min(box[1], y0), max(box[2], x1), max(box[3], y1)
+            self.glyphs[code] = space, unread, low, high, box
         return self.glyphs[code]
 
 
@@ -257,26 +314,27 @@ class _Reader:
                 continue
             if isinstance(item, NameObject) or not isinstance(item, (str, bytes)):
                 continue
-            edges, unread = [], False
+            xs, ys, unread = [], [], False       # o que a palavra ocupa, na direção do texto e na altura
             for code in font.codes(bytes(getattr(item, "original_bytes", item))):
-                space, unknown, least, most, ink = font.glyph(code)
+                space, unknown, least, most, (x0, y0, x1, y1) = font.glyph(code)
                 if space:
-                    self._word(edges, unread, font, state, across)
-                    edges, unread = [], False
+                    self._word(xs, ys, unread, state, across)
+                    xs, ys, unread = [], [], False
                 else:
-                    edges += (low, high, low + ink * em, high + ink * em)
+                    xs += (low + x0 * em, high + x0 * em, low + x1 * em, high + x1 * em)
+                    ys += (y0, y1)
                     unread = unread or unknown
                 gap = state.char_space + (state.word_space if code == " " and not font.two_bytes else 0.0)
                 low, high = low + least * em + gap * state.stretch, high + most * em + gap * state.stretch
                 low, high = min(low, high), max(low, high)
-            self._word(edges, unread, font, state, across)
+            self._word(xs, ys, unread, state, across)
         return low, high
 
-    def _word(self, edges: list[float], unread: bool, font: _Font, state: _State, across: tuple) -> None:
-        if not edges:
+    def _word(self, xs: list[float], ys: list[float], unread: bool, state: _State, across: tuple) -> None:
+        if not xs:
             return
-        x0, x1 = min(edges), max(edges)
-        y0, y1 = state.rise + font.bottom * state.size, state.rise + font.top * state.size
+        x0, x1 = min(xs), max(xs)
+        y0, y1 = state.rise + min(ys) * state.size, state.rise + max(ys) * state.size
         box = pageink._bbox([pageink._apply(across, x, y) for x in (x0, x1) for y in (y0, y1)])
         self.words.append(Word(box, across[5], across[0] < 0 and abs(across[0]) > abs(across[1]), unread))
 

@@ -629,3 +629,116 @@ CARTAS_COMUNS = {
 def test_lugar_do_carimbo_em_carta_comum_nao_mudou(carta):
     slot = stamp.find_slot(CARTAS_COMUNS[carta]())
     assert slot is not None and (slot.start, slot.end, slot.y) == pytest.approx(LUGAR, abs=1e-6)
+
+
+# ---------------------------------------------------------------- o que a fonte declara sobre as próprias letras
+def _numeros(*valores):
+    return ArrayObject([FloatObject(v) for v in valores])
+
+
+def _fonte_descrita(larguras=None, primeira=0, composta=False, **descricao):
+    """Fonte de subconjunto com /FontDescriptor; `descricao` são as entradas dele."""
+    def fonte(w):
+        descritor = w._add_object(_dict(Type=_nome("FontDescriptor"), FontName=_nome("ABCDEF+Arial"), **{
+            k: _numeros(*v) if isinstance(v, tuple) else NumberObject(v) for k, v in descricao.items()}))
+        if composta:
+            f = _fonte_identity(w, {i: c for c, i in CIDS.items()})
+            f["/DescendantFonts"][0].get_object()[_nome("FontDescriptor")] = descritor
+            return f
+        f = _dict(Type=_nome("Font"), Subtype=_nome("TrueType"), BaseFont=_nome("ABCDEF+Arial"),
+                  Encoding=_nome("WinAnsiEncoding"), FontDescriptor=descritor)
+        if larguras:
+            f.update(_dict(FirstChar=NumberObject(primeira), Widths=_numeros(*larguras)))
+        return f
+    return fonte
+
+
+def _solto(x, y, corpo, texto=b"(12345) Tj"):
+    return ROTULO + b"ET BT /F1 %d Tf 1 0 0 1 %d %d Tm " % (corpo, x, y) + texto
+
+
+@pytest.mark.parametrize("fonte", [
+    _fonte_descrita(MissingWidth=0), _fonte_descrita(MissingWidth=250),
+    _fonte_descrita([500] * 256, primeira=-3, MissingWidth=0),               # o pypdf recusa a tabela inteira
+], ids=["zero_sem_tabela", "250_sem_tabela", "tabela_recusada"])
+def test_largura_que_falta_so_vale_com_a_tabela_de_larguras(fonte):
+    p = _pagina_com_rotulo(_solto(250, 355, 9, b"(12345678901234567890) Tj"), fonte=fonte)
+    assert stamp.find_slot(p) is None
+
+
+ARIAL = dict(Ascent=905, Descent=-212, FontBBox=(-665, -325, 2000, 1040))
+BARRAS_ALTAS = dict(Ascent=1100, Descent=-300)
+
+
+@pytest.mark.parametrize("descricao, y", [
+    (BARRAS_ALTAS, 325), (BARRAS_ALTAS, 321), (BARRAS_ALTAS, 330), (BARRAS_ALTAS, 372),
+    (dict(Ascent=1100, Descent=300), 372),                                   # /Descent sem o sinal, erro comum
+    (dict(FontBBox=(0, -300, 600, 1100)), 325),                              # sem as medidas: vale a caixa
+    (dict(Ascent=0, Descent=0, FontBBox=(0, -300, 600, 1100)), 372),
+])
+def test_altura_declarada_pela_fonte_que_chega_na_area_impede(descricao, y):
+    fonte = _fonte_descrita([500] * 256, **descricao)
+    assert stamp.find_slot(_pagina_com_rotulo(_solto(380, y, 30), fonte=fonte)) is None
+
+
+def test_altura_declarada_pela_fonte_composta_tambem_conta():
+    fonte = _fonte_descrita(composta=True, **BARRAS_ALTAS)
+    assert stamp.find_slot(_pagina_com_rotulo(_solto(380, 325, 30, b"<00010002> Tj"), fonte=fonte)) is None
+
+
+def test_caixa_da_fonte_nao_conta_quando_ha_ascent_e_descent():
+    fonte = _fonte_descrita([500] * 256, Ascent=700, Descent=-200, FontBBox=(-665, -325, 2000, 1100))
+    assert stamp.find_slot(_pagina_com_rotulo(_solto(380, 325, 30), fonte=fonte)) is not None
+
+
+@pytest.mark.parametrize("forma", ["sem", "solto", "dentro"])
+@pytest.mark.parametrize("fonte, bloco", [
+    (_fonte_descrita([556] * 256, **ARIAL), BLOCO_SUB), (_fonte_descrita(**ARIAL), BLOCO_SUB),
+    (_fonte_descrita(composta=True, **ARIAL), BLOCO_CID),
+], ids=["simples", "sem_larguras", "composta"])
+def test_carta_com_descritor_comum_mantem_o_lugar(fonte, bloco, forma):
+    slot = stamp.find_slot(pagina_com_fonte(fonte, bloco, forma))
+    assert slot is not None and (slot.start, slot.end, slot.y) == pytest.approx(LUGAR, abs=1e-6)
+
+
+def _type3(glifo: bytes, bbox=None, avanco=10):
+    """Type3 em pontos (matriz identidade): "0" desenha `glifo`."""
+    def fonte(w):
+        f = _dict(Type=_nome("Font"), Subtype=_nome("Type3"), FirstChar=NumberObject(48), LastChar=NumberObject(48),
+                  Widths=_numeros(avanco), FontMatrix=_numeros(1, 0, 0, 1, 0, 0),
+                  CharProcs=_dict(g0=w._add_object(stream(glifo))),
+                  Encoding=_dict(Type=_nome("Encoding"), Differences=ArrayObject([NumberObject(48), _nome("g0")])))
+        if bbox is not None:
+            f[_nome("FontBBox")] = _numeros(*bbox)
+        return f
+    return fonte
+
+
+COM_D1 = b"10 0 0 0 20 30 d1 0 0 20 30 re f"
+SEM_D1 = b"10 0 d0 0 0 20 30 re f"
+CAIXAS_VAZIAS = pytest.mark.parametrize("bbox", [None, (0, 0, 0, 0)], ids=["sem_caixa", "caixa_zerada"])
+
+
+@CAIXAS_VAZIAS
+def test_type3_sem_caixa_usa_o_tamanho_do_d1(bbox):
+    fonte = _type3(COM_D1, bbox)
+    assert stamp.find_slot(_pagina_com_rotulo(_solto(400, 330, 1, b"(00) Tj"), fonte=fonte)) is None
+    assert stamp.find_slot(_pagina_com_rotulo(_solto(100, 600, 1, b"(00) Tj"), fonte=fonte)) is not None
+
+
+@CAIXAS_VAZIAS
+@pytest.mark.parametrize("glifo", [SEM_D1, b"10 0 0 0 0 0 d1 0 0 20 30 re f"], ids=["d0", "d1_zerado"])
+def test_type3_sem_tamanho_nenhum_nao_da_para_verificar(glifo, bbox):
+    assert stamp.find_slot(_pagina_com_rotulo(_solto(100, 600, 1, b"(00) Tj"), fonte=_type3(glifo, bbox))) is None
+
+
+def test_type3_conta_a_largura_da_caixa_alem_do_avanco():
+    larga = _type3(SEM_D1, (0, 0, 200, 8), avanco=1)
+    esquerda = _type3(SEM_D1, (-200, 0, 5, 8), avanco=1)
+    assert stamp.find_slot(_pagina_com_rotulo(_solto(150, 355, 1, b"(0000) Tj"), fonte=larga)) is None
+    assert stamp.find_slot(_pagina_com_rotulo(_solto(520, 355, 1, b"(0000) Tj"), fonte=esquerda)) is None
+
+
+def test_type3_pequena_e_longe_nao_impede():
+    fonte = _type3(SEM_D1, (0, 0, 8, 10))
+    assert stamp.find_slot(_pagina_com_rotulo(_solto(100, 600, 1, b"(0000) Tj"), fonte=fonte)) is not None
