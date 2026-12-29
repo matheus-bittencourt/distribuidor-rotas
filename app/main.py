@@ -1287,7 +1287,9 @@ def _km_rows(result: dict) -> tuple[list[kmlog.KmRow], int]:
         if d["count"] == 0:
             continue
         found = driverstore.find(saved, d["label"])
-        start = "a pe" if d["mode"] == "pe" else "casa" if d.get("own_start") else "ponto"
+        # "Quem leva?" deu a rota a outra pessoa: a casa é a de quem está na lista, então quem assumiu saiu do ponto
+        swapped = driverstore.key(d.get("courier", "")) != driverstore.key(d.get("listed_courier", d.get("courier", "")))
+        start = "a pe" if d["mode"] == "pe" else "casa" if d.get("own_start") and not swapped else "ponto"
         name = (found.name if found else d["label"])[:60]
         calc = calc_of(foot_matrix if d["mode"] == "pe" else result.get("matrix"))
         rows.append(kmlog.KmRow(name=name, km=d["km"], deliveries=d["deliveries"],
