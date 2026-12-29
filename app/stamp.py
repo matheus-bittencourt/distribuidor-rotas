@@ -2,7 +2,8 @@
 
 Na página do aviso de recebimento, o bloco do destinatário é impresso de cabeça para baixo e é ele que aparece na
 janela do envelope. O número vai na linha do rótulo DESTINATÁRIO, à direita dele na leitura, dentro da largura do
-próprio bloco. A posição é medida em cada página; sem o bloco ou sem espaço livre, a página não é carimbada.
+próprio bloco. A posição é medida em cada página; sem o bloco ou sem espaço livre, a página não é carimbada. Espaço
+livre é sem texto, sem imagem e sem desenho (o código de barras), e conferido: o que não dá para ler não é carimbado.
 Nada do texto original é coberto, e o arquivo enviado não é alterado. O nome vem sempre depois de "ROTA": solto ao lado
 de DESTINATÁRIO, o nome do entregador parece o de quem recebe.
 """
@@ -12,6 +13,8 @@ from dataclasses import dataclass
 
 from pypdf import PageObject
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from . import pageink
 
 MAX_SIZE, MIN_SIZE = 12.0, 7.0
 GAP = 8.0             # respiro (pt) entre o rótulo e o número
@@ -62,6 +65,10 @@ def text_runs(page) -> list[Run]:
     return out
 
 
+def _overlaps(box, area) -> bool:
+    return box[0] < area[2] and box[2] > area[0] and box[1] < area[3] and box[3] > area[1]
+
+
 def find_slot(page) -> Slot | None:
     runs = text_runs(page)
     for label in (r for r in runs if r.flipped and r.text.upper().startswith("DESTINAT")):
@@ -73,8 +80,10 @@ def find_slot(page) -> Slot | None:
         if start - end < MIN_ROOM:
             continue
         area = (end, label.y - 0.75 * MAX_SIZE, start, label.y + 0.25 * MAX_SIZE)
-        if any(r is not label and r.box[0] < area[2] and r.box[2] > area[0] and r.box[1] < area[3] and r.box[3] > area[1]
-               for r in runs):
+        if any(r is not label and _overlaps(r.box, area) for r in runs):
+            continue
+        ink = pageink.boxes(page)          # só depois de achar lugar livre de texto: ler o desenho custa mais
+        if ink is None or any(_overlaps(box, area) for box in ink):
             continue
         return Slot(start, end, label.y)
     return None

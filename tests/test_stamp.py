@@ -5,11 +5,12 @@ import io
 import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pypdf.generic import ArrayObject, ContentStream, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 
 from app import extract as ex
-from app import main, stamp
+from app import main, pageink, stamp
 from test_intimacoes import PAGES
+from test_pageink import formulario, imagem, xobjects
 from test_zone_groups import _solve
 
 client = TestClient(main.app)
@@ -92,6 +93,103 @@ def test_sem_bloco_ou_sem_espaco_nao_carimba():
     assert stamp.find_slot(page(AR + [("CARIMBO ANTIGO", 440, 361.5, True)])) is None             # espaço ocupado
     curto = [("DESTINATÁRIO", 542.8, 361.5, True), ("ANA", 542.8, 380.9, True), ("RUA A 1", 542.8, 391.2, True)]
     assert stamp.find_slot(page([(t, x, y, r) for t, x, y, r in curto])) is None                  # bloco estreito demais
+
+
+# a área livre do número na página AR vai de x 303 a 459, y 353 a 365
+BARRAS = b" ".join(b"%d 350 2 30 re f" % x for x in range(380, 460, 4))
+
+
+def com(extra: bytes, **xobj):
+    """A página AR com operadores acrescentados ao conteúdo (e XObjects nos recursos)."""
+    w = PdfWriter()
+    p = w.add_page(PdfReader(io.BytesIO(pdf([AR]))).pages[0])
+    if xobj:
+        p["/Resources"].get_object()[NameObject("/XObject")] = xobjects(
+            **{k: w._add_object(v) for k, v in xobj.items()})["/XObject"]
+    s = DecodedStreamObject()
+    s.set_data(p["/Contents"].get_object().get_data() + extra + b"\n")
+    p[NameObject("/Contents")] = w._add_object(s)
+    p.escritor = w          # a página só guarda referência fraca a ele
+    return p
+
+
+def com_imagem(x, y, w, h):
+    return com(b"q %d 0 0 %d %d %d cm /Im0 Do Q" % (w, h, x, y), Im0=imagem())
+
+
+def com_formulario_com_imagem(x, y, w, h):
+    f = formulario(b"q 1 0 0 1 0 0 cm /Im0 Do Q", matrix=(w, 0, 0, h, x, y), resources=xobjects(Im0=imagem()))
+    return com(b"/Fm0 Do", Fm0=f)
+
+
+@pytest.mark.parametrize("extra", [
+    b"0 g " + BARRAS,
+    b"q 1 0 0 1 100 0 cm 0 g 280 350 2 30 re f Q",         # deslocada por cm
+    b"0 G 1 w 380 355 m 440 355 l S",                       # linha cruzando a área
+])
+def test_desenho_na_area_impede_o_carimbo(extra):
+    assert stamp.find_slot(com(extra)) is None
+
+
+@pytest.mark.parametrize("extra", [
+    b"0 G 1 w 20 340 560 120 re S",                         # moldura em volta
+    b"1 g 300 345 200 40 re f",                             # fundo branco
+    b"0 g 380 600 2 30 re f",                               # barras em outro lugar
+    b"0 g 380 350 2 30 re n",                               # caminho não pintado
+])
+def test_moldura_fundo_branco_e_desenho_longe_nao_impedem(extra):
+    assert stamp.find_slot(com(extra)) is not None
+
+
+def test_imagem_na_area_impede_tambem_dentro_de_formulario():
+    assert stamp.find_slot(com_imagem(380, 350, 60, 30)) is None
+    assert stamp.find_slot(com_formulario_com_imagem(380, 350, 60, 30)) is None
+    assert stamp.find_slot(com_imagem(380, 600, 60, 30)) is not None
+    assert stamp.find_slot(com_formulario_com_imagem(380, 600, 60, 30)) is not None
+
+
+def test_anotacao_na_area_impede_o_carimbo():
+    def anotada(y):
+        p = com(b"")
+        rect = ArrayObject([NumberObject(v) for v in (380, y, 440, y + 30)])
+        a = DictionaryObject({NameObject("/Subtype"): NameObject("/Stamp"), NameObject("/Rect"): rect})
+        p[NameObject("/Annots")] = ArrayObject([p.escritor._add_object(a)])
+        return p
+
+    assert stamp.find_slot(anotada(350)) is None
+    assert stamp.find_slot(anotada(600)) is not None
+
+
+def _explode(*_a, **_k):
+    raise ValueError("conteúdo ilegível")
+
+
+def test_conteudo_que_nao_da_para_ler_impede(monkeypatch):
+    monkeypatch.setattr(pageink, "ContentStream", _explode)
+    assert stamp.find_slot(com(b"")) is None
+
+
+def operadores(page):
+    return ContentStream(page["/Contents"].get_object(), page.pdf).operations
+
+
+def bytes_das_imagens(page):
+    return [x.get_object().get_data() for x in page["/Resources"]["/XObject"].values()]
+
+
+def carimbada_com_barras_e_imagem_longe():
+    antes = com(b"0 g 380 600 2 30 re f q 60 0 0 30 100 600 cm /Im0 Do Q", Im0=imagem())
+    buf = io.BytesIO()
+    antes.escritor.write(buf)
+    _, out = stamped(buf.getvalue())
+    return PdfReader(io.BytesIO(buf.getvalue())).pages[0], PdfReader(io.BytesIO(out)).pages[0]
+
+
+def test_carimbo_preserva_imagem_e_operadores_originais():
+    antes, depois = carimbada_com_barras_e_imagem_longe()
+    a, d = operadores(antes), operadores(depois)            # listas de (operandos, operador) do ContentStream
+    assert any(d[i:i + len(a)] == a for i in range(len(d) - len(a) + 1))
+    assert bytes_das_imagens(antes) == bytes_das_imagens(depois)
 
 
 def _job_intimacoes(monkeypatch, pages_text):
