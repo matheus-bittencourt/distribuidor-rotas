@@ -60,7 +60,8 @@ def _annotations(annots, out: list[Box]) -> None:
     for ref in annots:
         a = ref.get_object()
         flags = int(a["/F"]) if "/F" in a else 0
-        # NoView com Print some da tela mas sai no papel. Sem Print não sairia; continua contando, por segurança.
+        # NoView com Print some da tela mas sai no papel; sem Print, não aparece em lugar nenhum. As demais sem Print
+        # não sairiam no papel, mas continuam contando, por segurança.
         unseen = flags & _HIDDEN or (flags & _NOVIEW and not flags & _PRINT)
         if a.get("/Subtype") in ("/Link", "/Popup") or unseen:
             continue
