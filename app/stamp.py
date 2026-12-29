@@ -4,18 +4,18 @@ Na página do aviso de recebimento, o bloco do destinatário é impresso de cabe
 janela do envelope. O número vai na linha do rótulo DESTINATÁRIO, à direita dele na leitura, dentro da largura do
 próprio bloco. A posição é medida em cada página; sem o bloco ou sem espaço livre, a página não é carimbada. Espaço
 livre é sem texto, sem imagem e sem desenho (o código de barras), e conferido: o que não dá para ler não é carimbado.
-Texto dentro de formulário (XObject) é medido onde aparece na página. Texto que se lê como branco sem ser um espaço da
-fonte (letra que não se sabe decodificar) conta como tinta.
+São duas leituras do texto: a do pypdf, em linhas, diz qual é o rótulo e o bloco, e portanto onde carimbar; a nossa
+(`_Reader`) mede onde cada palavra aparece, com a fonte e o espaçamento dela, e diz se o lugar está livre.
+Texto que se lê como branco sem ser um espaço da fonte (letra que não se sabe decodificar) conta como tinta.
 Nada do texto original é coberto, e o arquivo enviado não é alterado. O nome vem sempre depois de "ROTA": solto ao lado
 de DESTINATÁRIO, o nome do entregador parece o de quem recebe.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pypdf import PageObject
 from pypdf.generic import ContentStream, DecodedStreamObject, DictionaryObject, FloatObject, NameObject
-from pypdf.generic._font import Font          # a mesma leitura de fonte que o extract_text usa
 
 from . import pageink
 
@@ -29,19 +29,24 @@ _BOLD = {" ": 278, "/": 278, ".": 278, "-": 333, "(": 333, ")": 333, "I": 278, "
          **{c: 556 for c in "0123456789"}}
 
 
+def _em(char: str) -> float:
+    """Largura aproximada de uma letra, em corpos, com folga: maiúsculas largas contam como largas."""
+    return 0.30 if char in " .,:;'|!il" else 0.57 if char.isdigit() else 0.70 if char.isupper() else 0.55
+
+
 @dataclass
 class Run:
+    """Uma linha de texto como o pypdf a lê, medida por alto a partir do começo dela."""
     text: str
     x: float
     y: float
     size: float
     flipped: bool      # de cabeça para baixo (180°)
-    blank: bool = False    # só ocupa lugar: a fonte lê como branco algo que pode ter tinta
 
     @property
     def box(self) -> tuple[float, float, float, float]:
-        """Caixa aproximada (x0, y0, x1, y1), com folga: letras maiúsculas largas contam como largas."""
-        w = sum(0.30 if c in " .,:;'|!il" else 0.57 if c.isdigit() else 0.70 if c.isupper() else 0.55 for c in self.text) * self.size
+        """Caixa aproximada (x0, y0, x1, y1), com folga."""
+        w = sum(_em(c) for c in self.text) * self.size
         if self.flipped:
             return self.x - w, self.y - 0.75 * self.size, self.x, self.y + 0.2 * self.size
         return self.x, self.y - 0.2 * self.size, self.x + w, self.y + 0.75 * self.size
@@ -54,167 +59,297 @@ class Slot:
     y: float           # linha de base do rótulo
 
 
-def _has_forms(page) -> bool:
-    resources = page["/Resources"] if "/Resources" in page else {}
-    xobjects = resources["/XObject"] if "/XObject" in resources else {}
-    return any(x.get_object().get("/Subtype") == "/Form" for x in xobjects.values())
+@dataclass
+class Word:
+    """Letras seguidas, sem espaço entre elas, onde aparecem na página."""
+    box: tuple[float, float, float, float]
+    y: float           # linha de base, sem a elevação (Ts)
+    flipped: bool
+    unread: bool       # tem letra que a fonte lê como branco sem ser espaço: pode ser tinta
 
 
-def _inline_forms(page) -> ContentStream:
-    """O conteúdo da página com cada formulário escrito no próprio lugar (q, Matrix, operadores, Q).
+class _Font:
+    """O que cada código de uma fonte põe na página: (é espaço, não se sabe ler, avanço mínimo, avanço máximo, tinta).
 
-    O pypdf mede o texto de um formulário sem a Matrix dele nem o cm de fora, e não lê o formulário sem /Resources;
-    escrito no lugar, todo texto sai nas coordenadas da página.
+    Medidas em corpos. Sem a largura na fonte, o avanço fica entre zero e uma largura folgada.
     """
-    ops: list = []
-    fonts = DictionaryObject()
-    names: dict[int, NameObject] = {}       # o mesmo /F1 pode ser outra fonte dentro de um formulário
-    drawn = 0
 
-    def font(resources, name) -> NameObject:
-        if "/Font" not in resources or name not in resources["/Font"]:
-            return NameObject("/SemFonte")
-        found = resources["/Font"][name]
-        if id(found) not in names:
-            names[id(found)] = NameObject(f"/F{len(names)}")
-            fonts[names[id(found)]] = found
-        return names[id(found)]
+    two_bytes = False
 
-    def walk(stream, resources, depth: int) -> None:
-        nonlocal drawn
-        saved = 0
-        for operands, op in ContentStream(stream, page.pdf, "bytes").operations:      # bytes: a fonte é quem decodifica
+    def __init__(self, resource):
+        from pypdf.generic._font import Font    # interno do pypdf 7; aqui dentro para, se faltar, só não haver carimbo
+
+        self.resource = resource
+        self.glyphs: dict[str, tuple] = {}
+        self.encoding, self.mapping, self.widths = {}, {}, {}
+        self.default = None                     # largura dos códigos fora da tabela, quando o arquivo a declara
+        self.scale, self.bottom, self.top = 0.001, -0.2, 0.75
+        if resource is None:
+            return
+        font = Font.from_font_resource(resource)
+        self.encoding, self.mapping = font.encoding, font.character_map
+        self.two_bytes = isinstance(font.encoding, str)      # Identity-H e afins
+        named = resource["/Encoding"] if "/Encoding" in resource else None
+        if resource.get("/Subtype") == "/Type0":
+            if isinstance(named, str) and named.endswith("-V"):
+                raise ValueError("escrita vertical")
+            if named == "/Identity-H":          # nos outros mapas o código não é o índice da tabela de larguras
+                self.widths = font.character_widths
+                child = resource["/DescendantFonts"][0].get_object()
+                self.default = float(child["/DW"]) if "/DW" in child else 1000.0
+        elif resource.get("/Subtype") == "/Type3":
+            # o pypdf não lê as larguras de toda Type3, nem a matriz, que diz quanto elas valem
+            matrix = pageink._matrix(resource["/FontMatrix"])
+            first = int(resource["/FirstChar"])
+            self.widths = {chr(first + i): w for i, w in enumerate(resource["/Widths"])}
+            self.scale = abs(matrix[0])
+            bbox = [float(v) * matrix[3] for v in resource["/FontBBox"]]
+            self.bottom, self.top = min(self.bottom, bbox[1], bbox[3]), max(self.top, bbox[1], bbox[3])
+        else:
+            self.widths = font.character_widths
+            descriptor = resource["/FontDescriptor"] if "/FontDescriptor" in resource else {}
+            self.default = float(descriptor["/MissingWidth"]) if "/MissingWidth" in descriptor else None
+
+    def codes(self, raw: bytes) -> list[str]:
+        if not self.two_bytes:
+            return [chr(x) for x in raw]
+        if self.encoding == "utf-16-be":
+            return [chr(int.from_bytes(raw[i:i + 2], "big")) for i in range(0, len(raw), 2)]
+        return list(raw.decode(self.encoding, "replace"))
+
+    def glyph(self, code: str) -> tuple:
+        if code not in self.glyphs:
+            char = code if self.two_bytes else self.encoding.get(ord(code), code)
+            read = "".join(self.mapping.get(c, c) for c in char)
+            # em fonte de dois bytes, só o /ToUnicode diz qual código é o espaço
+            space = read in (" ", "\xa0") and (not self.two_bytes or code in self.mapping)
+            unread = not read.strip() and not space
+            guess = 1.0 if unread else min(1.0, sum(_em(c) for c in read))
+            width = self.widths.get(code, self.default)
+            low, high = (0.0, guess) if width is None else (float(width) * self.scale,) * 2
+            self.glyphs[code] = space, unread, low, high, high or guess       # largura zero também pode ter tinta
+        return self.glyphs[code]
+
+
+@dataclass(frozen=True)
+class _State:
+    """Estado gráfico que o texto usa; q e Q guardam e devolvem."""
+    ctm: tuple = pageink._IDENTITY
+    font: _Font | None = None
+    size: float = 0.0
+    char_space: float = 0.0
+    word_space: float = 0.0
+    stretch: float = 1.0
+    leading: float = 0.0
+    rise: float = 0.0
+
+
+class _Reader:
+    """Percorre o conteúdo da página uma vez, com cada formulário no próprio lugar (q, Matrix, operadores, Q).
+
+    Junta em `words` o que cada operador de texto põe na página e em `flat` os operadores, para o pypdf ler as linhas:
+    sozinho, ele mede o texto de um formulário sem a Matrix dele nem o cm de fora, e não lê o formulário sem /Resources.
+    """
+
+    def __init__(self, page):
+        self.page = page
+        self.words: list[Word] = []
+        self.ops: list = []
+        self.names = DictionaryObject()                      # o mesmo /F1 pode ser outra fonte dentro de um formulário
+        self.fonts: dict[int, tuple[NameObject, _Font]] = {}      # por recurso: cada fonte é lida uma vez
+        self.drawn = 0
+        if "/Contents" in page:
+            self._walk(page["/Contents"], page["/Resources"] if "/Resources" in page else {}, _State(), 0)
+
+    def flat(self) -> ContentStream:
+        stream = ContentStream(None, self.page.pdf)
+        stream.operations = self.ops
+        stream[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): self.names})
+        return stream
+
+    def _font(self, resources, name) -> tuple[NameObject, _Font]:
+        found = resources["/Font"][name] if "/Font" in resources and name in resources["/Font"] else None
+        if id(found) not in self.fonts:
+            alias = NameObject("/SemFonte" if found is None else f"/F{len(self.fonts)}")
+            self.fonts[id(found)] = alias, _Font(found)      # _Font guarda o recurso: o id não é reaproveitado
+            if found is not None:
+                self.names[alias] = found
+        return self.fonts[id(found)]
+
+    def _walk(self, stream, resources, state: _State, depth: int) -> None:
+        saved: list[_State] = []
+        line, pen = pageink._IDENTITY, (0.0, 0.0)            # matriz do começo da linha e quanto já se andou nela
+        for operands, op in ContentStream(stream, self.page.pdf, "bytes").operations:      # bytes: a fonte decodifica
             if op == b"q":
-                saved += 1
+                saved.append(state)
             elif op == b"Q":
-                if saved:
-                    saved -= 1
-                elif depth:            # Q sobrando no formulário não desfaz o estado de quem o chamou
+                if not saved:          # Q sobrando não desfaz nada, nem o estado de quem chamou o formulário
                     continue
-            elif op == b"Tf" and operands:
-                operands = [font(resources, operands[0]), *operands[1:]]
+                state = saved.pop()
+            elif op == b"cm":
+                state = replace(state, ctm=pageink._mult(pageink._matrix(operands), state.ctm))
+            elif op == b"Tf":
+                name, font = self._font(resources, operands[0])
+                operands = [name, *operands[1:]]
+                state = replace(state, font=font, size=float(operands[1]))
+            elif op == b"gs":
+                if "/Font" in resources["/ExtGState"][operands[0]]:
+                    raise ValueError("fonte escolhida pelo estado gráfico")
+            elif op == b"Tc":
+                state = replace(state, char_space=float(operands[0]))
+            elif op == b"Tw":
+                state = replace(state, word_space=float(operands[0]))
+            elif op == b"Tz":
+                state = replace(state, stretch=float(operands[0]) / 100)
+            elif op == b"TL":
+                state = replace(state, leading=float(operands[0]))
+            elif op == b"Ts":
+                state = replace(state, rise=float(operands[0]))
+            elif op == b"BT":
+                line, pen = pageink._IDENTITY, (0.0, 0.0)
+            elif op == b"Tm":
+                line, pen = pageink._matrix(operands), (0.0, 0.0)
+            elif op in (b"Td", b"TD"):
+                x, y = (float(v) for v in operands)
+                if op == b"TD":
+                    state = replace(state, leading=-y)
+                line, pen = pageink._mult((1, 0, 0, 1, x, y), line), (0.0, 0.0)
+            elif op in (b"T*", b"'", b'"'):
+                if op == b'"':
+                    state = replace(state, word_space=float(operands[0]), char_space=float(operands[1]))
+                line, pen = pageink._mult((1, 0, 0, 1, 0, -state.leading), line), (0.0, 0.0)
+                if op != b"T*":
+                    pen = self._show(operands[-1:], state, line, pen)
+            elif op in (b"Tj", b"TJ"):
+                pen = self._show(operands[0] if op == b"TJ" else operands[:1], state, line, pen)
             elif op == b"INLINE IMAGE":
                 continue
             elif op == b"Do":
-                obj = resources["/XObject"][operands[0]]
-                if obj["/Subtype"] != "/Form":
-                    continue
-                drawn += 1
-                if depth >= pageink.MAX_DEPTH or drawn > MAX_FORMS:
-                    raise ValueError("formulários demais para conferir")
-                matrix = obj["/Matrix"] if "/Matrix" in obj else (1, 0, 0, 1, 0, 0)
-                a, b, c, d, e, f = (FloatObject(float(v)) for v in matrix)
-                ops.extend([([], b"q"), ([a, b, c, d, e, f], b"cm")])
-                walk(obj, obj["/Resources"] if "/Resources" in obj else resources, depth + 1)
-                ops.append(([], b"Q"))
+                self._form(resources["/XObject"][operands[0]], resources, state, depth)
                 continue
-            ops.append((operands, op))
+            self.ops.append((operands, op))
         if depth:
-            ops.extend(([], b"Q") for _ in range(saved))
+            self.ops.extend(([], b"Q") for _ in saved)
 
-    if "/Contents" in page:
-        walk(page["/Contents"], page["/Resources"], 0)
-    flat = ContentStream(None, page.pdf)
-    flat.operations = ops
-    flat[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
-    return flat
+    def _form(self, obj, resources, state: _State, depth: int) -> None:
+        if obj["/Subtype"] != "/Form":
+            return
+        self.drawn += 1
+        if depth >= pageink.MAX_DEPTH or self.drawn > MAX_FORMS:
+            raise ValueError("formulários demais para conferir")
+        matrix = pageink._matrix(obj["/Matrix"]) if "/Matrix" in obj else pageink._IDENTITY
+        self.ops.extend([([], b"q"), ([FloatObject(v) for v in matrix], b"cm")])
+        self._walk(obj, obj["/Resources"] if "/Resources" in obj else resources,
+                   replace(state, ctm=pageink._mult(matrix, state.ctm)), depth + 1)
+        self.ops.append(([], b"Q"))
 
+    def _show(self, items, state: _State, line: tuple, pen: tuple) -> tuple[float, float]:
+        """Mede as strings (e os ajustes do TJ) a partir de `pen` e devolve onde a caneta parou.
 
-def _run(text: str, cm, tm, size: float, blank: bool = False) -> Run:
-    a, b, c, d, e, f = tm
-    A, B, C, D, E, F = cm
-    sx, sy = a * A + b * C, a * B + b * D
-    return Run(text, e * A + f * C + E, e * B + f * D + F, size * (sx * sx + sy * sy) ** 0.5,
-               sx < 0 and abs(sx) > abs(sy), blank)
+        A caneta é um par (mínimo, máximo): os dois só diferem quando a fonte não diz as larguras.
+        """
+        low, high = pen
+        font = state.font or self._font({}, None)[1]
+        across, em = pageink._mult(line, state.ctm), state.size * state.stretch
+        for item in items:
+            if isinstance(item, (int, float)):
+                low, high = low - item / 1000 * em, high - item / 1000 * em
+                continue
+            if isinstance(item, NameObject) or not isinstance(item, (str, bytes)):
+                continue
+            edges, unread = [], False
+            for code in font.codes(bytes(getattr(item, "original_bytes", item))):
+                space, unknown, least, most, ink = font.glyph(code)
+                if space:
+                    self._word(edges, unread, font, state, across)
+                    edges, unread = [], False
+                else:
+                    edges += (low, high, low + ink * em, high + ink * em)
+                    unread = unread or unknown
+                gap = state.char_space + (state.word_space if code == " " and not font.two_bytes else 0.0)
+                low, high = low + least * em + gap * state.stretch, high + most * em + gap * state.stretch
+                low, high = min(low, high), max(low, high)
+            self._word(edges, unread, font, state, across)
+        return low, high
 
-
-def _unread(font: Font | None, string) -> list[bool]:
-    """Para cada letra da string: se lê como branco sem ser um espaço que a fonte declara."""
-    raw = bytes(getattr(string, "original_bytes", string))
-    if font is None:
-        codes, two_bytes = [(c, c) for c in raw.decode("latin-1")], False
-    elif isinstance(font.encoding, str):                  # Identity-H e afins
-        codes, two_bytes = [(c, c) for c in raw.decode(font.encoding, "replace")], True
-    else:
-        codes, two_bytes = [(chr(x), font.encoding.get(x, chr(x))) for x in raw], False
-    out = []
-    for code, char in codes:
-        mapping = font.character_map if font else {}
-        read = "".join(mapping.get(c, c) for c in char)
-        # em fonte de dois bytes, só o /ToUnicode diz qual código é o espaço
-        space = read in (" ", "\xa0") and (not two_bytes or code in mapping)
-        out.append(not read.strip() and not space)
-    return out
-
-
-def _watch_blanks(resources, found: list[Run]):
-    """visitor_operand_after que junta em `found` o que o extract_text jogaria fora por parecer branco."""
-    font, size = None, 12.0
-    saved: list = []
-
-    def watch(op, operands, cm, tm):
-        nonlocal font, size
-        if op == b"q":
-            saved.append((font, size))
-        elif op == b"Q" and saved:
-            font, size = saved.pop()
-        elif op == b"Tf":
-            name = operands[0]
-            known = "/Font" in resources and name in resources["/Font"]
-            font = Font.from_font_resource(resources["/Font"][name]) if known else None
-            size = float(operands[1])
-        elif op in (b"Tj", b"TJ", b"'", b'"'):
-            strings = operands[0] if op == b"TJ" else operands[-1:]
-            unread = [u for x in strings if isinstance(x, (str, bytes)) and not isinstance(x, NameObject)
-                      for u in _unread(font, x)]
-            if any(unread):
-                found.append(_run("0" * len(unread), cm, tm, size, blank=True))
-
-    return watch
+    def _word(self, edges: list[float], unread: bool, font: _Font, state: _State, across: tuple) -> None:
+        if not edges:
+            return
+        x0, x1 = min(edges), max(edges)
+        y0, y1 = state.rise + font.bottom * state.size, state.rise + font.top * state.size
+        box = pageink._bbox([pageink._apply(across, x, y) for x in (x0, x1) for y in (y0, y1)])
+        self.words.append(Word(box, across[5], across[0] < 0 and abs(across[0]) > abs(across[1]), unread))
 
 
-def text_runs(page) -> list[Run]:
+def _run(text: str, cm, tm, size: float) -> Run:
+    sx, sy, _, _, x, y = pageink._mult(tuple(tm), tuple(cm))
+    return Run(text, x, y, size * (sx * sx + sy * sy) ** 0.5, sx < 0 and abs(sx) > abs(sy))
+
+
+def _read(page) -> tuple[list[Run], list[Word]]:
+    reader = _Reader(page)
     out: list[Run] = []
 
     def visit(text, cm, tm, _font, size):
         if text.strip():
             out.append(_run(text.strip(), cm, tm, size))
 
-    if _has_forms(page):
-        flat = _inline_forms(page)
-        page.extract_xform_text(flat, orientations=(0, 90, 180, 270), visitor_text=visit,
-                                visitor_operand_after=_watch_blanks(flat["/Resources"], out))
-    else:
-        resources = page["/Resources"] if "/Resources" in page else {}
-        page.extract_text(visitor_text=visit, visitor_operand_after=_watch_blanks(resources, out))
-    return out
+    page.extract_xform_text(reader.flat(), orientations=(0, 90, 180, 270), visitor_text=visit)
+    return out, reader.words
+
+
+def text_runs(page) -> list[Run]:
+    return _read(page)[0]
 
 
 def _overlaps(box, area) -> bool:
     return box[0] < area[2] and box[2] > area[0] and box[1] < area[3] and box[3] > area[1]
 
 
-def find_slot(page) -> Slot | None:
-    try:
-        runs = text_runs(page)
-    except Exception:          # sem saber onde está o texto, não carimbar
-        return None
-    for label in (r for r in runs if r.flipped and r.text.upper().startswith("DESTINAT")):
+def _label_end(label: Run, words: list[Word]) -> float:
+    """Até onde o rótulo vai de verdade: as palavras lidas que se seguem na linha dele, sem um vão maior que o corpo."""
+    end = label.x
+    line = [w for w in words if w.flipped and not w.unread and abs(w.y - label.y) <= 1 and w.box[2] <= label.x + 1]
+    for w in sorted(line, key=lambda w: -w.box[2]):
+        if w.box[2] < end - label.size:
+            break
+        end = min(end, w.box[0])
+    return end
+
+
+def _find(page) -> Slot | None:
+    runs, words = _read(page)
+    ink = None
+    # o rótulo pode vir com espaços entre as letras, quando elas são desenhadas uma a uma
+    for label in (r for r in runs if r.flipped and "".join(r.text.split()).upper().startswith("DESTINAT")):
         # linhas do bloco: alinhadas com o rótulo e logo "abaixo" dele na leitura (acima na página)
-        block = [r for r in runs if r.flipped and not r.blank and abs(r.x - label.x) <= 3 and 5 < r.y - label.y <= 60]
+        block = [r for r in runs if r.flipped and abs(r.x - label.x) <= 3 and 5 < r.y - label.y <= 60]
         if len(block) < 2:
             continue
         start, end = label.box[0] - GAP, min(r.box[0] for r in block)
+        reach = _label_end(label, words)
+        if reach < start:          # rótulo espaçado, mais largo que a conta por alto: o número vai depois dele
+            start = reach - GAP
         if start - end < MIN_ROOM:
             continue
         area = (end, label.y - 0.75 * MAX_SIZE, start, label.y + 0.25 * MAX_SIZE)
-        if any(r is not label and _overlaps(r.box, area) for r in runs):
+        if any(_overlaps(w.box, area) for w in words):
             continue
-        ink = pageink.boxes(page)          # só depois de achar lugar livre de texto: ler o desenho custa mais
-        if ink is None or any(_overlaps(box, area) for box in ink):
+        if ink is None:          # uma vez por página, e só depois de achar lugar livre de texto: custa mais
+            ink = pageink.boxes(page)
+            if ink is None:
+                return None
+        if any(_overlaps(box, area) for box in ink):
             continue
         return Slot(start, end, label.y)
     return None
+
+
+def find_slot(page) -> Slot | None:
+    try:
+        return _find(page)
+    except Exception:          # sem saber o que há na página, não carimbar
+        return None
 
 
 def _width(text: str, size: float) -> float:

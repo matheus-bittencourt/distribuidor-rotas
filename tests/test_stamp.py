@@ -1,11 +1,14 @@
 """Número da zona no envelope: ao lado do rótulo DESTINATÁRIO (bloco impresso de cabeça para baixo), sem cobrir nada.
 PDFs fictícios, gerados aqui no mesmo leiaute."""
+import importlib.util
 import io
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import ArrayObject, ContentStream, DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+from pypdf.generic import (ArrayObject, ContentStream, DecodedStreamObject, DictionaryObject, FloatObject, NameObject,
+                           NumberObject)
 
 from app import extract as ex
 from app import main, pageink, stamp
@@ -477,3 +480,152 @@ def test_espaco_de_verdade_na_area_nao_impede(caso):
     fonte, codigos = ESPACOS[caso]
     bloco = b"".join(b"BT /F2 9 Tf -1 0 0 -1 542.8 %.2f Tm (%s) Tj ET\n" % (y, t.encode("cp1252")) for t, y in BLOCO)
     assert stamp.find_slot(_com_bloco_normal(fonte, bloco + _linha(codigos, 440, 361.5), "sem")) is not None
+
+
+# ---------------------------------------------------------------- o texto é medido onde cada pedaço aparece
+def _pagina_com_rotulo(rotulo: bytes, forma="sem", fonte=None):
+    """O bloco do destinatário com a linha do rótulo (542.8, 361.5) escrita por `rotulo`, já com a Tm e a fonte."""
+    linhas = b"".join(b"BT /F2 9 Tf -1 0 0 -1 542.8 %.2f Tm (%s) Tj ET\n" % (y, t.encode("cp1252")) for t, y in BLOCO[1:])
+    return _com_bloco_normal(fonte or _fonte_simples, linhas + b"BT /F2 9 Tf -1 0 0 -1 542.8 361.5 Tm " + rotulo + b" ET\n", forma)
+
+
+EM_PE = b"ET BT /F2 9 Tf 1 0 0 1 250 355 Tm "          # texto em pé, à esquerda da área (303 a 459)
+ROTULO = b"(DESTINATARIO) Tj "
+TINTA_NA_AREA = {
+    "td": ROTULO + b"130 0 Td (12345) Tj",
+    "tj": b"[(DESTINATARIO) -4000 (12345)] TJ",
+    "tj_seguidos": b"[(DESTINATARIO) -4000] TJ (12345) Tj",
+    "tabs_sem_mapa": ROTULO + b"(" + b"\\t" * 10 + b") Tj",
+    "tw": b"60 Tw (DESTINATARIO 12345) Tj",
+    "aspas": ROTULO + b"-130 0 Td 0 TL 260 0 Td (12345) '",
+    "aspas_duplas": ROTULO + b"130 0 Td 0 0 (12345) \"",
+    "td_maiusculo": ROTULO + b"130 0 TD (12345) Tj",
+    "rise": ROTULO + b"ET BT /F2 9 Tf 1 0 0 1 400 330 Tm 28 Ts (12345) Tj",
+    "tz": ROTULO + EM_PE + b"300 Tz (8412) Tj",
+    "tc": ROTULO + EM_PE + b"15 Tc (84127) Tj",
+    "depois_de_outro_tj": ROTULO + EM_PE + b"(8412 ) Tj 200 Tz (093711) Tj",
+}
+
+
+@pytest.mark.parametrize("forma", ["sem", "solto", "dentro"])
+@pytest.mark.parametrize("caso", TINTA_NA_AREA)
+def test_texto_que_continua_na_linha_impede_onde_aparece(caso, forma):
+    assert stamp.find_slot(_pagina_com_rotulo(TINTA_NA_AREA[caso], forma)) is None
+
+
+TINTA_FORA = {
+    "kerning": b"[(DES) 20 (TINA) -15 (TARIO)] TJ",
+    "kerning_por_letra": b"[" + b" -200 ".join(b"(%c)" % c for c in b"DESTINATARIO") + b"] TJ",
+    "pedacos_por_td": b"(DESTI) Tj 26 0 Td (NATARIO) Tj",
+    "outra_palavra_por_td": ROTULO + b"70 0 Td (:) Tj",
+    "tc": b"2 Tc " + ROTULO,
+    "tw": b"3 Tw (DESTINATARIO :) Tj",
+    "tz": b"140 Tz " + ROTULO,
+    "rise": b"2 Ts " + ROTULO,
+    "longe_por_td": ROTULO + b"300 0 Td (12345) Tj",
+    "longe_por_tj": b"[(DESTINATARIO) -30000 (12345)] TJ",
+    "estreito": ROTULO + EM_PE + b"40 Tz (8412 0937 8412) Tj",
+    "junto": ROTULO + EM_PE + b"-2 Tc (8412093784) Tj",
+    "subiu": ROTULO + b"ET BT /F2 9 Tf 1 0 0 1 400 361 Tm -30 Ts (12345) Tj",
+}
+
+
+@pytest.mark.parametrize("forma", ["sem", "solto", "dentro"])
+@pytest.mark.parametrize("caso", TINTA_FORA)
+def test_espacamento_nao_perde_o_rotulo_nem_cria_tinta_falsa(caso, forma):
+    p = _pagina_com_rotulo(TINTA_FORA[caso], forma)
+    slot = stamp.find_slot(p)
+    assert slot is not None
+    area = (slot.end, slot.y - 9, slot.start, slot.y + 3)
+    assert not any(stamp._overlaps(w.box, area) for w in stamp._read(p)[1])
+
+
+def test_caixa_de_cada_palavra_com_as_larguras_da_fonte():
+    p = _pagina_com_rotulo(b"[(DESTINATARIO) -4000 (12345)] TJ 200 0 Td 2 Tc 5 Tw 50 Tz 3 Ts (12 345) Tj")
+    rotulo, digitos, a, b = [w.box for w in stamp._read(p)[1]][-4:]
+    largura = sum((722, 667, 667, 611, 278, 722, 667, 611, 667, 722, 278, 778)) * 9 / 1000
+    assert (rotulo[0], rotulo[2]) == pytest.approx((542.8 - largura, 542.8))
+    assert (digitos[2], digitos[0]) == pytest.approx((542.8 - largura - 36, 542.8 - largura - 36 - 5 * 5.004))
+    assert a == pytest.approx((342.8 - (5.004 * 2 + 2) / 2, 361.5 - 3 - 6.75, 342.8, 361.5 - 3 + 1.8))
+    comeco = 342.8 - (2 * 7.004 + 2.502 + 7) / 2
+    assert (b[2], b[0]) == pytest.approx((comeco, comeco - (3 * 5.004 + 4) / 2))
+
+
+def test_fonte_sem_larguras_nao_impede_carta_comum_mas_impede_o_que_pode_estar_na_area():
+    assert stamp.find_slot(_pagina_com_rotulo(b"/F1 9 Tf [(DESTI) 10 (NATARIO)] TJ")) is not None
+    assert stamp.find_slot(_pagina_com_rotulo(b"/F1 9 Tf " + ROTULO + b"130 0 Td (12345) Tj")) is None
+    assert stamp.find_slot(_pagina_com_rotulo(b"/F1 9 Tf " + ROTULO + EM_PE + b"/F1 9 Tf (84120937) Tj (8412) Tj")) is None
+
+
+def test_larguras_de_fonte_type3_seguem_a_matriz_dela():
+    def fonte(w, matriz=0.01):
+        return _dict(Type=_nome("Font"), Subtype=_nome("Type3"), FirstChar=NumberObject(48), LastChar=NumberObject(49),
+                     Widths=ArrayObject([NumberObject(100), NumberObject(100)]),
+                     FontMatrix=ArrayObject([FloatObject(v) for v in (matriz, 0, 0, matriz, 0, 0)]),
+                     FontBBox=ArrayObject([NumberObject(v) for v in (0, 0, 100, 100)]), CharProcs=_dict(),
+                     Encoding=_dict(Differences=ArrayObject([NumberObject(48), _nome("g1"), _nome("g2")])))
+
+    conteudo = ROTULO + EM_PE + b"/F1 9 Tf (010101) Tj"
+    assert stamp.find_slot(_pagina_com_rotulo(conteudo, fonte=fonte)) is None                      # 54 pt de largura
+    assert stamp.find_slot(_pagina_com_rotulo(conteudo, fonte=lambda w: fonte(w, 0.001))) is not None
+
+
+def test_sem_o_modulo_de_fontes_do_pypdf_o_app_abre_e_nao_carimba(monkeypatch):
+    p = com(b"")
+    assert stamp.find_slot(p) is not None
+    monkeypatch.setitem(sys.modules, "pypdf.generic._font", None)
+    spec = importlib.util.spec_from_file_location("app.stamp_sem_fontes", stamp.__file__)
+    outro = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, outro)
+    spec.loader.exec_module(outro)
+    assert outro.find_slot(p) is None
+
+
+def test_fonte_lida_uma_vez_e_desenhos_so_quando_precisa(monkeypatch):
+    from pypdf.generic._font import Font
+
+    lidas, desenhos = [], []
+    ler, caixas = Font.from_font_resource, pageink.boxes
+    monkeypatch.setattr(Font, "from_font_resource", lambda f: lidas.append(1) or ler(f))
+    monkeypatch.setattr(pageink, "boxes", lambda p: desenhos.append(1) or caixas(p))
+    muitas = b"BT /F1 9 Tf 1 0 0 1 40 700 Tm (A) Tj ET " * 30
+    assert stamp.find_slot(com(muitas)) is not None
+    assert len(lidas) <= 2 and len(desenhos) == 1          # a nossa leitura e a do extract_text
+    desenhos.clear()
+    outro_rotulo = b"BT /F1 9 Tf -1 0 0 -1 542.8 361.6 Tm (DESTINATARIO) Tj ET "
+    assert stamp.find_slot(com(outro_rotulo + b"380 350 2 30 re f")) is None
+    assert len(desenhos) == 1
+    desenhos.clear()
+    assert stamp.find_slot(com(b"BT /F1 9 Tf -1 0 0 -1 440 361.5 Tm (ANTIGO) Tj ET")) is None
+    assert not desenhos
+
+
+def test_larguras_estranhas_nunca_levantam_erro():
+    ruim = lambda w: _dict(Type=_nome("Font"), Subtype=_nome("Type3"), FirstChar=_nome("x"), Widths=_nome("y"))
+    assert stamp.find_slot(_pagina_com_rotulo(ROTULO + b"/F1 9 Tf (A) Tj", fonte=ruim)) is None
+    assert stamp.find_slot(_pagina_com_rotulo(ROTULO + b"/x Tz")) is None
+
+
+# Medido com a versão anterior (5d9314b): o lugar numa carta comum não pode mudar
+LUGAR = (459.2, 302.86, 361.5)
+CARTAS_COMUNS = {
+    "comum": lambda: com(b""),
+    "moldura": lambda: com(b"0 G 1 w 20 340 560 120 re S"),
+    "fundo_branco": lambda: com(b"1 g 300 345 200 40 re f"),
+    "barras_longe": lambda: com(b"0 g 380 600 2 30 re f"),
+    "imagem_longe": lambda: com_imagem(380, 600, 60, 30),
+    "formulario_com_imagem_longe": lambda: com_formulario_com_imagem(380, 600, 60, 30),
+    **{f"texto_longe_{c}": lambda c=c: texto_em_formulario(c, 100, 600) for c in ("matrix", "cm", "aninhado", "sem_recursos")},
+    **{f"{n}_{forma}": lambda f=f, b=b, forma=forma: pagina_com_fonte(f, b, forma)
+       for n, f, b in (("identity", IDENTITY, BLOCO_CID), ("differences", DIFERENCAS, BLOCO_DIF),
+                       ("subconjunto", SUBCONJUNTO, BLOCO_SUB)) for forma in ("sem", "solto", "dentro")},
+    "sem_acento": lambda: _pagina_com_rotulo(ROTULO),
+    "kerning": lambda: _pagina_com_rotulo(TINTA_FORA["kerning"]),
+    "pedacos_por_td": lambda: _pagina_com_rotulo(TINTA_FORA["pedacos_por_td"]),
+}
+
+
+@pytest.mark.parametrize("carta", CARTAS_COMUNS)
+def test_lugar_do_carimbo_em_carta_comum_nao_mudou(carta):
+    slot = stamp.find_slot(CARTAS_COMUNS[carta]())
+    assert slot is not None and (slot.start, slot.end, slot.y) == pytest.approx(LUGAR, abs=1e-6)
