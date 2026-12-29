@@ -103,6 +103,25 @@ def _read_pdf_pages(data: bytes) -> list[str]:
     return [page.extract_text() or "" for page in PdfReader(io.BytesIO(data)).pages]
 
 
+def _image_pages(data: bytes, candidates: list[int]) -> set[int]:
+    """Quais das páginas indicadas têm imagem. Página que não puder ser examinada conta como tendo: melhor
+    mandar uma folha a mais para a revisão do que perder uma intimação digitalizada."""
+    from pypdf import PdfReader
+
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except Exception:
+        return set(candidates)
+    found: set[int] = set()
+    for i in candidates:
+        try:
+            if reader.pages[i].images.keys():
+                found.add(i)
+        except Exception:
+            found.add(i)
+    return found
+
+
 def _pdf_lines(pages: list[str]) -> list[str]:
     return [ln.strip() for text in pages for ln in text.splitlines() if ln.strip()]
 
@@ -426,9 +445,18 @@ def _to_stops(entries: list[RawEntry], rep: ExtractReport) -> list[Stop]:
         if city:
             s.status, s.reason = "revisar", f"fora de Porto Alegre ({city}): entregas só na capital"
         stops.append(s)
+    rep.duplicates = dup
     if dup:
         rep.notes.append(f"{dup} linha(s) com código de rastreio repetido foram ignoradas (códigos devem ser únicos).")
     return stops
+
+
+def _unread_stops(unread: list[intimacoes.Unread], first_id: int) -> list[Stop]:
+    """Intimações não lidas como entregas em revisão, sem endereço. Não passam pela eliminação de repetidas."""
+    return [Stop(id=first_id + i, name=f"(não lida, página {u.pages[0] + 1})", address="", query="", code=u.code,
+                 pages=list(u.pages), status="revisar", reason="não lida: veja a página e digite o endereço",
+                 unread=True)
+            for i, u in enumerate(unread)]
 
 
 def extract(filename: str, data: bytes, progress: Progress = lambda _m: None,
@@ -456,15 +484,16 @@ def extract(filename: str, data: bytes, progress: Progress = lambda _m: None,
         if not lines:
             raise ValueError("O PDF não tem texto selecionável (parece escaneado). OCR ainda não está na POC.")
         if intimacoes.is_intimacao(pages):  # modelo conhecido: leitura direta, sem IA
-            entries, failed = intimacoes.parse(pages)
-            rep.method, rep.rows_read = "intimação de protesto", len(entries) + failed
-            rep.skipped_lines = failed
+            textless = [i for i, text in enumerate(pages) if not text.strip()]
+            found = intimacoes.split(pages, _image_pages(data, textless) if textless else ())
+            entries = found.entries
+            rep.method, rep.rows_read = "intimação de protesto", len(entries) + len(found.unread)
+            rep.blank_pages = len(found.blank)
             rep.notes.append("PDF de intimações reconhecido: lidos só nome, endereço e protocolo; CPF/CNPJ e valores foram descartados.")
-            if failed:
-                rep.notes.append(f"{failed} intimação(ões) sem endereço legível ficaram de fora.")
-            if not entries:
+            if not entries and not found.unread:
                 raise ValueError("Nenhum endereço foi encontrado no arquivo.")
-            return _to_stops(entries, rep), rep
+            stops = _to_stops(entries, rep)
+            return stops + _unread_stops(found.unread, len(stops)), rep
     else:
         raise ValueError("Formato não suportado. Envie .xlsx, .csv ou .pdf.")
 

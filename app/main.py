@@ -24,7 +24,7 @@ from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
 from .extract import COLUMN_LABELS, NeedMapping, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
 from .links import build_links
-from .models import ExtractReport
+from .models import ExtractReport, pending_unread
 from starlette.formparsers import MultiPartParser
 
 from . import mapdata, netguard, updater
@@ -145,6 +145,7 @@ class StopPatch(BaseModel):
     discard: bool | None = None
     restore: bool | None = None   # desfaz um descarte
     risk: Literal["incluir", "excluir"] | None = None   # zona de risco: incluir mesmo assim (só hoje) ou tirar
+    apart: bool | None = None     # intimação não lida: "Vai separada" (False desfaz)
 
 
 class MappingIn(BaseModel):
@@ -280,11 +281,16 @@ def _add_file(job: jobs.Job, idx: int, filename: str, data: bytes, stops: list, 
     """Junta as entregas de um arquivo às do job: renumera, marca a origem e tira código de rastreio já visto."""
     dup = 0
     kept = 0
+    if any(s.pages for s in stops):     # PDF de intimações: conta tudo o que veio, antes de tirar repetidas
+        job.received += len(stops) + rep.duplicates
+        job.repeated += rep.duplicates
     for s in stops:
-        if s.code and s.code in job.codes:
-            dup += 1
-            continue
-        if s.code:
+        # não lida nunca sai como repetida, nem faz outra sair: o código é a única coisa que se sabe dela
+        if s.code and not s.unread:
+            if s.code in job.codes:
+                dup += 1
+                job.repeated += bool(s.pages)
+                continue
             job.codes.add(s.code)
         s.id, s.src, s.file = len(job.stops), idx, filename
         job.stops.append(s)
@@ -306,6 +312,8 @@ def _combined_report(job: jobs.Job) -> ExtractReport:
         methods |= {m for m in rep.method.split("+") if m}
         out.rows_read += rep.rows_read
         out.skipped_lines += rep.skipped_lines
+        out.duplicates += rep.duplicates
+        out.blank_pages += rep.blank_pages
         out.dropped_columns += rep.dropped_columns
         for k, v in rep.masked.items():
             out.masked[k] = out.masked.get(k, 0) + v
@@ -457,6 +465,22 @@ def _divider(text: str):
     return page
 
 
+def _tally(job: jobs.Job) -> dict | None:
+    """Conta das intimações: recebidas = nas rotas + depois do cálculo + fora + não lidas + repetidas.
+    Só entram as entregas de PDF de intimações; uma planilha enviada junto fica de fora da conta."""
+    if not job.received:
+        return None
+    notices = [s for s in job.stops if s.pages]
+    calculated = job.result is not None
+    ok = [s for s in notices if s.status == "ok"]
+    routes = sum(s.id in job.routed for s in ok) if calculated else len(ok)
+    unread = sum(map(pending_unread, notices))
+    late = len(ok) - routes
+    return {"received": job.received, "routes": routes, "late": late,
+            "out": len(notices) - len(ok) - unread,      # descartadas, zona de risco e revisão
+            "unread": unread, "repeated": job.repeated, "calculated": calculated}
+
+
 def _summary(job: jobs.Job) -> dict:
     out_stops = [s for s in job.stops if s.status in OUT_STATUSES]
     with_pages = _left_out(job)
@@ -468,7 +492,7 @@ def _summary(job: jobs.Job) -> dict:
     return {
         "id": job.id, "state": job.state, "message": job.message, "error": job.error,
         "progress": list(job.progress), "counts": counts, "total": len(job.stops),
-        "mapping": job.mapping_info, "files": job.files,
+        "mapping": job.mapping_info, "files": job.files, "tally": _tally(job),
         "left_out": {"descartado": left["descartado"], "risco": left["risco"], "revisar": left["revisar"],
                      "sem_pdf": len(out_stops) - len(with_pages)},
         "report": None if rep is None else {
@@ -511,6 +535,9 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
     stop = next((s for s in job.stops if s.id == stop_id), None)
     if not stop:
         raise HTTPException(404, "Parada não encontrada.")
+    if stop.unread and body.address is not None and not body.address.strip():
+        # o endereço vazio viraria só "Porto Alegre, RS" e a intimação iria para o centro da cidade
+        raise HTTPException(400, "Digite o endereço que está na página.")
     if body.name is not None:
         stop.name = body.name.strip() or stop.name
     if body.risk:
@@ -543,7 +570,18 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
             addrmemory.remember(stop.src_query, stop.lat, stop.lon)    # o texto ORIGINAL da lista passa a valer
         riskzones.forget(stop)
         riskzones.apply([stop])
+    elif body.apart is not None:
+        if not pending_unread(stop):
+            raise HTTPException(400, "Só uma intimação não lida, ainda sem endereço, pode ir separada.")
+        stop.apart = body.apart
+    _drop_apart([stop])
     return stop.public()
+
+
+def _drop_apart(stops) -> None:
+    """Localizada ou descartada, a não lida deixa de ir separada."""
+    for s in stops:
+        s.apart = s.apart and pending_unread(s)
 
 
 class MemoryIn(BaseModel):
@@ -571,6 +609,7 @@ def regeocode(job_id: str):
     job = _job(job_id)
     geocode_stops(job.stops, retry=True)
     riskzones.apply(job.stops)
+    _drop_apart(job.stops)
     return _summary(job)
 
 
@@ -756,6 +795,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         ok, visits, stop_xy = _visits(job)
         if not ok:
             raise ValueError("Não há endereços localizados para roteirizar.")
+        routed = {s.id: (s.lat, s.lon) for s in ok}   # antes das contas: a revisão pode mudar enquanto calcula
         job.state, job.message = "calculando", "Calculando tempos de deslocamento e rotas"
 
         zone_names, zone_centers = zones.load()
@@ -1015,6 +1055,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         if job.sources:
             job.message, readers = "Procurando o lugar do número nas intimações", {}
             failed = sorted(s.pages[0] + 1 for s in ok if s.pages and s.src in job.sources and _slot(job, s, readers) is None)
+        job.routed = routed
         job.result = {
             "depot": {"lat": depot[0], "lon": depot[1], "address": req.depot.address or ""},
             "balance": req.balance, "balance_by": req.balance_by, "km_tolerance": req.km_tolerance, "zone_weight": zw, "matrix": method["v"], "service_seconds": service,
@@ -1141,6 +1182,7 @@ def start_solve(job_id: str, req: SolveIn):
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     job.state, job.error, job.result = "calculando", "", None
+    job.routed = {}
     job.mover = job.pending_move = None
     threading.Thread(target=_run_solve, args=(job, req), daemon=True).start()
     return _summary(job)

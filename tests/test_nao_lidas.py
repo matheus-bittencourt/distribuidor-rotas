@@ -1,0 +1,227 @@
+"""Intimações não lidas na revisão e a conta das intimações. Textos e PDFs fictícios."""
+import io
+
+import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+
+from app import addrmemory, jobs, main, models
+from app import extract as ex
+from test_intimacoes import PAGES, _intimacao
+from test_multi_files import _blank_pdf, _csv, _send, _wait, client
+from test_zone_groups import _solve
+
+SEGUNDA_ALTERADA = [t.replace("DEVEDOR/RESPONSÁVEL", "SACADO") if i == 2 else t for i, t in enumerate(PAGES)]
+SO_NAO_LIDA = ["DEVEDOR/RESPONSÁVEL: X AB000000000001BR", "AR"]
+
+
+def _enviar_arquivos(monkeypatch, files, texts):
+    """Envia os arquivos; `texts` diz o texto das páginas de cada PDF. As entregas lidas ficam localizadas."""
+    monkeypatch.setattr(ex, "_read_pdf_pages", lambda data: texts[data])
+    jid = _send(*files)
+    assert _wait(jid, ("revisao", "erro"))["state"] == "revisao"
+    for k, s in enumerate(jobs.get(jid).stops):
+        if not s.unread:
+            s.lat, s.lon, s.status = -30.03 - k / 1000, -51.19, "ok"
+    return jid
+
+
+def _enviar(monkeypatch, pages):
+    data = _blank_pdf(len(pages), 100)
+    return _enviar_arquivos(monkeypatch, [("int.pdf", data, "application/pdf")], {data: pages})
+
+
+def _planilha(*rows):
+    rows = rows or ("Rua dos Andradas, 100;Ana;C1", "Av. Ipiranga, 200;Beto;C2")
+    return ("l.csv", _csv(*rows), "text/csv")
+
+
+def _enviar_csv():
+    jid = _send(_planilha())
+    _wait(jid)
+    return jid
+
+
+def _enviar_pdf_e_csv(monkeypatch, pages):
+    data = _blank_pdf(len(pages), 100)
+    return _enviar_arquivos(monkeypatch, [("int.pdf", data, "application/pdf"), _planilha()], {data: pages})
+
+
+def _tally(jid):
+    t = client.get(f"/api/jobs/{jid}").json()["tally"]
+    if t is not None:
+        assert t["received"] == t["routes"] + t["late"] + t["out"] + t["unread"] + t["repeated"], t
+    return t
+
+
+def _nao_lida(jid):
+    return next(s.id for s in jobs.get(jid).stops if s.unread)
+
+
+def _patch(jid, stop_id, status=200, **body):
+    r = client.patch(f"/api/jobs/{jid}/stops/{stop_id}", json=body)
+    assert r.status_code == status, r.text
+    return r.json()
+
+
+def test_nao_lida_entra_na_revisao_com_pagina_e_motivo(monkeypatch):
+    jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
+    (s,) = [x for x in client.get(f"/api/jobs/{jid}").json()["review"] if x["unread"]]
+    assert s["name"] == "(não lida, página 3)" and s["address"] == "" and s["pages"] == [3, 4]
+    assert s["reason"] == "não lida: veja a página e digite o endereço"
+    assert s["code"] == "AB000000000002BR" and s["apart"] is False
+    notes = client.get(f"/api/jobs/{jid}").json()["report"]["notes"]
+    assert not any("ficaram de fora" in n for n in notes)
+
+
+def test_conta_fecha_antes_e_depois_de_resolver(monkeypatch):
+    jid = _enviar(monkeypatch, [*SEGUNDA_ALTERADA, *PAGES[:2]])        # a primeira vem repetida
+    t = _tally(jid)
+    assert (t["received"], t["routes"], t["out"], t["unread"], t["repeated"]) == (4, 2, 0, 1, 1)
+    assert t["late"] == 0 and t["calculated"] is False
+    _patch(jid, _nao_lida(jid), address="Rua Exemplo, 10")
+    t = _tally(jid)
+    assert (t["routes"], t["unread"]) == (3, 0)
+
+
+def test_localizar_de_novo_ignora_nao_lida_sem_endereco(monkeypatch):
+    jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
+    client.post(f"/api/jobs/{jid}/regeocode")
+    assert _tally(jid)["unread"] == 1
+
+
+def test_pdf_so_com_nao_lidas_abre_a_revisao(monkeypatch):
+    jid = _enviar(monkeypatch, SO_NAO_LIDA)
+    assert client.get(f"/api/jobs/{jid}").json()["state"] == "revisao" and _tally(jid)["unread"] == 1
+
+
+def test_planilha_nao_tem_conta_e_nao_entra_na_do_pdf(monkeypatch):
+    assert _tally(_enviar_csv()) is None
+    t = _tally(_enviar_pdf_e_csv(monkeypatch, PAGES))       # 3 intimações e 2 linhas de planilha
+    assert (t["received"], t["routes"]) == (3, 3)
+
+
+def test_nao_lida_nunca_sai_como_repetida(monkeypatch):
+    ilegivel = ["DEVEDOR/RESPONSÁVEL: X AB000000000001BR", "AR"]        # mesmo código da primeira de PAGES
+    a, b = _blank_pdf(4, 100), _blank_pdf(4, 300)
+    jid = _enviar_arquivos(monkeypatch, [("a.pdf", a, "application/pdf"), ("b.pdf", b, "application/pdf")],
+                           {a: [*ilegivel, *PAGES[:2]], b: [*PAGES[:2], *ilegivel]})
+    t = _tally(jid)
+    assert (t["received"], t["routes"], t["unread"], t["repeated"]) == (4, 1, 2, 1)
+
+
+def test_intimacao_repetida_de_planilha_conta_como_repetida(monkeypatch):
+    data = _blank_pdf(len(PAGES), 100)
+    jid = _enviar_arquivos(monkeypatch, [_planilha("Rua dos Andradas, 100;Ana;AB000000000001BR"),
+                                         ("int.pdf", data, "application/pdf")], {data: PAGES})
+    t = _tally(jid)
+    assert (t["received"], t["routes"], t["repeated"]) == (3, 2, 1)
+
+
+def test_vai_separada_so_vale_para_nao_lida_sem_posicao(monkeypatch):
+    jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
+    n = _nao_lida(jid)
+    lida = next(s.id for s in jobs.get(jid).stops if not s.unread)
+    _patch(jid, lida, 400, apart=True)
+    assert _patch(jid, n, apart=True)["apart"] is True
+    assert _tally(jid)["unread"] == 1                   # continua na conta como não lida
+    assert _patch(jid, n, apart=False)["apart"] is False
+    _patch(jid, n, apart=True)
+    assert _patch(jid, n, discard=True)["apart"] is False
+    assert (_tally(jid)["unread"], _tally(jid)["out"]) == (0, 1)
+    _patch(jid, n, 400, apart=True)
+    _patch(jid, n, restore=True)
+    assert (_tally(jid)["unread"], _tally(jid)["out"]) == (1, 0)
+    _patch(jid, n, apart=True)
+    assert _patch(jid, n, coords="-30.03, -51.20")["apart"] is False
+    _patch(jid, n, 400, apart=True)
+
+
+def test_localizar_de_novo_zera_vai_separada(monkeypatch):
+    jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
+    s = jobs.get(jid).stops[_nao_lida(jid)]
+    s.query, s.apart = "Rua Exemplo, 10, Porto Alegre, RS", True    # digitado antes, sem resposta do localizador
+    client.post(f"/api/jobs/{jid}/regeocode")
+    assert s.status == "ok" and s.apart is False
+
+
+def test_endereco_vazio_nao_localiza_uma_nao_lida(monkeypatch):
+    jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
+    _patch(jid, _nao_lida(jid), 400, address="   ")
+    assert _tally(jid)["unread"] == 1
+
+
+def test_corrigir_nao_lida_nao_grava_chave_vazia_na_memoria(monkeypatch):
+    addrmemory.set_enabled(True)
+    jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
+    _patch(jid, _nao_lida(jid), coords="-30.03, -51.20")
+    assert addrmemory.count() == 0
+
+
+def test_conta_fecha_depois_do_calculo(monkeypatch):
+    jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
+    job = jobs.get(jid)
+    _solve(jid, [], drivers=[{"label": "Ana"}])
+    ok = [s for s in job.stops if s.status == "ok"]
+    assert job.routed == {s.id: (s.lat, s.lon) for s in ok}
+    t = _tally(jid)
+    assert (t["calculated"], t["routes"], t["late"], t["out"], t["unread"]) == (True, 2, 0, 0, 1)
+    n = _nao_lida(jid)
+    _patch(jid, n, coords="-30.04, -51.20")
+    assert (_tally(jid)["routes"], _tally(jid)["late"]) == (2, 1)          # localizada depois do cálculo
+    _patch(jid, ok[0].id, discard=True)
+    assert (_tally(jid)["routes"], _tally(jid)["out"]) == (1, 1)
+    _patch(jid, ok[0].id, restore=True)
+    assert _tally(jid)["out"] == 1                                         # voltou para a revisão
+    _patch(jid, ok[0].id, coords=f"{ok[0].lat}, {ok[0].lon}")
+    assert (_tally(jid)["routes"], _tally(jid)["out"]) == (2, 0)
+    _patch(jid, ok[0].id, risk="excluir")
+    assert (_tally(jid)["routes"], _tally(jid)["out"]) == (1, 1)
+    _solve(jid, [], drivers=[{"label": "Ana"}])
+    t = _tally(jid)
+    assert (t["routes"], t["late"], t["out"], t["unread"]) == (2, 0, 1, 0)
+
+
+def test_conta_fecha_com_entrega_ainda_sendo_localizada(monkeypatch):
+    jid = _enviar(monkeypatch, PAGES)
+    jobs.get(jid).stops[0].status = "pendente"      # estado de passagem, durante a consulta ao mapa
+    assert _tally(jid)["out"] == 1
+
+
+def test_relatorio_guarda_repetidas_e_em_branco(monkeypatch):
+    monkeypatch.setattr(ex, "_read_pdf_pages", lambda _d: [*PAGES[:2], "", *PAGES[:2]])
+    monkeypatch.setattr(ex, "_image_pages", lambda _d, _c: set())
+    stops, rep = ex.extract("int.pdf", b"%PDF", force_llm=False)
+    assert (len(stops), rep.duplicates, rep.blank_pages, rep.rows_read) == (1, 1, 1, 2)
+
+
+def test_bytes_que_nao_abrem_contam_como_pagina_com_imagem(monkeypatch):
+    monkeypatch.setattr(ex, "_read_pdf_pages", lambda _d: [*PAGES[:2], ""])
+    stops, rep = ex.extract("int.pdf", b"%PDF", force_llm=False)
+    assert rep.blank_pages == 0 and [s.pages for s in stops if s.unread] == [[2]]
+    assert models.pending_unread(stops[1]) and not models.pending_unread(stops[0])
+
+
+def _pdf_com_imagens():
+    """Página 0 em branco, 1 com imagem nos recursos, 2 com imagem embutida no conteúdo."""
+    w = PdfWriter()
+    for _ in range(3):
+        w.add_blank_page(width=200, height=200)
+    img = DecodedStreamObject()
+    img.set_data(b"\x00")
+    img.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"),
+                NameObject("/Width"): NumberObject(1), NameObject("/Height"): NumberObject(1),
+                NameObject("/ColorSpace"): NameObject("/DeviceGray"), NameObject("/BitsPerComponent"): NumberObject(8)})
+    w.pages[1][NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/XObject"): DictionaryObject({NameObject("/Im0"): w._add_object(img)})})
+    inline = DecodedStreamObject()
+    inline.set_data(b"q 100 0 0 100 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q")
+    w.pages[2][NameObject("/Contents")] = w._add_object(inline)
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("candidates, found", [([0, 1, 2], {1, 2}), ([0], set()), ([7], {7})])
+def test_paginas_sem_texto_com_imagem(candidates, found):
+    assert ex._image_pages(_pdf_com_imagens(), candidates) == found

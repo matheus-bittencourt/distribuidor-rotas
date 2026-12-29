@@ -24,6 +24,9 @@ class Job:
     files: list[dict] = field(default_factory=list)   # resultado por arquivo (nome, entregas, duplicadas, erro)
     parts: list[tuple[str, ExtractReport]] = field(default_factory=list)   # relatório de leitura de cada arquivo
     codes: set[str] = field(default_factory=set)      # códigos de rastreio já vistos (repetidos entre arquivos saem)
+    # Conta das intimações (só PDF de intimações), somada por arquivo antes de qualquer eliminação.
+    received: int = 0
+    repeated: int = 0
     mapping_info: dict | None = None
     message: str = ""
     progress: tuple[int, int] = (0, 0)
@@ -31,6 +34,7 @@ class Job:
     stops: list[Stop] = field(default_factory=list)
     report: ExtractReport | None = None
     result: dict | None = None
+    routed: dict[int, tuple[float, float]] = field(default_factory=dict)   # entregas do último cálculo e onde estavam
     # PDFs de intimações: os originais ficam na memória enquanto o job existe (por posição no envio), para
     # montar o PDF de cada entregador com as páginas das entregas dele. Somem junto com o job.
     sources: dict[int, bytes] = field(default_factory=dict)
