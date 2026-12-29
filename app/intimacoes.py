@@ -8,10 +8,14 @@ Da intimação saem só três campos; CPF/CNPJ, valores, credor e boleto são de
              O texto vem com palavras grudadas ("RUALUIGI SANTAGADA80"), que são separadas aqui.
   PROTOCOLO  código "AB000000000000BR" junto ao código de barras. Impresso de cabeça para baixo,
              mas presente no texto do PDF como qualquer outro.
+
+Toda página fica em exatamente um grupo: intimação lida, intimação não lida ou em branco (ver split).
 """
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
+from dataclasses import dataclass
 
 from .models import RawEntry
 from .sanitize import clean_value
@@ -31,12 +35,23 @@ _TIPO_JUNTO = re.compile(r"^(" + "|".join(_TIPOS) + r")(?=[A-Z]{3})")
 _TIPO_SOLTO = re.compile(r"^(" + "|".join(_TIPOS) + r")\.?(\s|$)")
 
 
+@dataclass
+class Unread:
+    """Páginas de uma intimação que não pôde ser lida. Delas só o código é guardado."""
+    pages: list[int]
+    code: str = ""
+
+
+@dataclass
+class Split:
+    entries: list[RawEntry]
+    unread: list[Unread]
+    blank: list[int]
+
+
 def is_intimacao(pages: list[str]) -> bool:
-    """O PDF segue o modelo: tem devedor e protocolo na primeira página com conteúdo."""
-    for text in pages[:4]:
-        if _DEVEDOR.search(text):
-            return bool(PROTOCOLO.search(text))
-    return False
+    """O PDF segue o modelo: alguma página tem devedor e protocolo."""
+    return any(_DEVEDOR.search(text) and PROTOCOLO.search(text) for text in pages)
 
 
 # Complemento escrito antes do número ("SANTOS DUMONT SALA 1003 15"): sai do nome e vai para o complemento.
@@ -107,29 +122,72 @@ def _address(lines: list[str]) -> tuple[str, str, str, str]:
     return ", ".join(p for p in (rua, tail) if p) + f" - CEP {cep}", cep, compl, query
 
 
+def _group(pages: list[str], images: Collection[int]) -> tuple[list[Unread], list[Unread], list[int]]:
+    """Separa as páginas em (intimações com rótulo, páginas sem dono, em branco)."""
+    notices: list[Unread] = []
+    loose: list[Unread] = []
+    blank: list[int] = []
+    notice: Unread | None = None  # intimação que ainda pode receber páginas
+    orphan: Unread | None = None  # grupo sem rótulo que ainda pode receber páginas
+    for i, text in enumerate(pages):
+        if not text.strip() and i not in images:
+            blank.append(i)  # não conta como a "página seguinte" da intimação
+            continue
+        codes = PROTOCOLO.findall(text)
+        code = codes[0] if codes else ""
+        if _DEVEDOR.search(text):
+            notice, orphan = Unread([i], code), None
+            notices.append(notice)
+        # a segunda página é da intimação salvo com outro código; as demais, só com o mesmo
+        elif notice and (notice.code in codes
+                         or (len(notice.pages) == 1 and (not codes or not notice.code))):
+            notice.pages.append(i)
+            notice.code = notice.code or code
+        # sem dono: seguidas de mesmo código juntas; sem código, em pares, como no modelo
+        elif orphan and orphan.code == code and (code or len(orphan.pages) < 2):
+            orphan.pages.append(i)
+        else:
+            notice, orphan = None, Unread([i], code)
+            loose.append(orphan)
+    return notices, loose, blank
+
+
+def _read(text: str) -> tuple[str, list[str]] | None:
+    """(nome, linhas do endereço) da página do devedor; None se não há endereço."""
+    lines = [ln.strip() for ln in text.splitlines()]
+    for j, line in enumerate(lines):
+        m = _DEVEDOR.search(line)
+        if not m:
+            continue
+        name = _DOC.split(m.group(1), maxsplit=1)[0]
+        name = _CNPJ_RAIZ.sub("", name)  # MEI: "12.345.678 FULANO" leva a raiz do CNPJ no nome
+        # o CNPJ/CPF fica na linha de baixo (ou na mesma); o endereço vem logo depois dele
+        k = j + 1 if j + 1 < len(lines) and _DOC.match(lines[j + 1]) else j
+        addr_lines = [ln for ln in lines[k + 1:k + 3] if ln]
+        if addr_lines:
+            return name, addr_lines
+    return None
+
+
+def split(pages: list[str], images: Collection[int] = ()) -> Split:
+    """Dá dono a cada página. `images`: índices das páginas sem texto que têm imagem (folha digitalizada),
+    que por isso não contam como em branco."""
+    notices, unread, blank = _group(pages, images)
+    entries: list[RawEntry] = []
+    for notice in notices:
+        read = _read(pages[notice.pages[0]])
+        if not read:
+            unread.append(notice)
+            continue
+        name, addr_lines = read
+        address, _cep, compl, query = _address(addr_lines)  # o CEP fica no texto, para a busca por CEP no futuro
+        entries.append(RawEntry(clean_value(name), address, complement=compl, code=notice.code,
+                                pages=notice.pages, query=query))
+    unread.sort(key=lambda u: u.pages[0])
+    return Split(entries, unread, blank)
+
+
 def parse(pages: list[str]) -> tuple[list[RawEntry], int]:
     """Entradas (nome, endereço, protocolo) e o número de intimações que não puderam ser lidas."""
-    out: list[RawEntry] = []
-    failed = 0
-    # cada intimação vai da página do devedor até a página antes do próximo devedor (intimação + AR)
-    starts = [p for p, text in enumerate(pages) if _DEVEDOR.search(text)]
-    span = {p: list(range(p, min(nxt, p + 4))) for p, nxt in zip(starts, [*starts[1:], len(pages)])}
-    for p, text in enumerate(pages):
-        lines = [ln.strip() for ln in text.splitlines()]
-        for j, line in enumerate(lines):
-            m = _DEVEDOR.search(line)
-            if not m:
-                continue
-            name = _DOC.split(m.group(1), maxsplit=1)[0]
-            name = _CNPJ_RAIZ.sub("", name)  # MEI: "12.345.678 FULANO" leva a raiz do CNPJ no nome
-            # o CNPJ/CPF fica na linha de baixo (ou na mesma); o endereço vem logo depois dele
-            k = j + 1 if j + 1 < len(lines) and _DOC.match(lines[j + 1]) else j
-            addr_lines = [ln for ln in lines[k + 1:k + 3] if ln]
-            codes = PROTOCOLO.findall(text) or (PROTOCOLO.findall(pages[p + 1]) if p + 1 < len(pages) else [])
-            if not addr_lines:
-                failed += 1
-                continue
-            address, _cep, compl, query = _address(addr_lines)  # o CEP fica no texto, para a busca por CEP no futuro
-            out.append(RawEntry(clean_value(name), address, complement=compl, code=codes[0] if codes else "",
-                                pages=span.get(p, [p]), query=query))
-    return out, failed
+    result = split(pages)
+    return result.entries, len(result.unread)
