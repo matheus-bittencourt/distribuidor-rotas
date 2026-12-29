@@ -94,6 +94,31 @@ Rua y, 543;Alberto Jota;BR00123POA
   puder ser lido não derruba os outros: fica marcado em vermelho e nas notas, porque as entregas dele não
   entram na lista. Com PDFs de intimações, o PDF de cada entregador junta as páginas de cada PDF de origem.
 - Texto livre / PDF / planilha sem colunas: usa IA local (Ollama) ou, sem ela, a heurística.
+- **PDF de intimações:** lido por um modelo fixo, sem IA (ver abaixo).
+
+## PDF de intimações
+
+Cada página do PDF tem um destino: intimação lida, não lida, repetida (mesmo código de rastreio) ou em branco (sem
+texto e sem imagem).
+
+- **Não lida** (sem endereço, ou página que não se liga a nenhuma intimação): entra na revisão como
+  “(não lida, página 12)”, com o motivo “não lida: veja a página e digite o endereço” e o link **ver no PDF
+  (nova aba)**. Digite o endereço e toque em **Buscar**, cole as coordenadas e toque em **Usar coords**, toque em
+  **Descartar** ou marque **Vai separada** (você a entrega à parte; **Desfazer: vai separada** volta atrás).
+- **Conta**, no relatório da leitura e no resumo das rotas (parcela zero não aparece):
+  `207 recebidas = 190 nas rotas + 12 fora + 3 não lidas + 2 repetidas`.
+  - **recebidas:** tudo o que veio dos PDFs de intimações (planilha enviada junto não entra);
+  - **nas rotas:** entraram no cálculo (antes dele, aparece **localizadas**);
+  - **localizadas depois do cálculo:** ainda não estão nas rotas; recalcule;
+  - **fora:** descartadas, em zona de risco ou ainda na revisão;
+  - **não lidas:** ainda sem endereço e não descartadas, incluindo as que vão separadas;
+  - **repetidas:** código de rastreio que já tinha entrado.
+- **Trava de impressão:** **Intimações desta rota (PDF, nova aba)** e **Intimações de todas as rotas (PDF, nova
+  aba)** ficam travados enquanto houver não lida sem resolver (com endereço, descartada ou marcada **Vai separada**)
+  ou quando a lista mudou depois do cálculo (“A lista mudou: recalcule para imprimir”): recalcule ou desfaça a
+  mudança.
+- **Intimações de fora:** **Intimações fora das rotas (PDF, nova aba)** nunca trava; as não lidas pendentes, mesmo
+  as que vão separadas, saem no grupo **NÃO LIDAS**, com folha separadora.
 
 ## Como cada requisito foi tratado
 
@@ -235,7 +260,7 @@ Opcional. Dois arquivos em `data/`, ao lado do executável, e nada mais: sem ele
 
 ## Número no envelope
 
-Cada rota numera as suas entregas na ordem de visita (**N/total**), na tela, na rota impressa e no CSV (coluna `numero`). A contagem é por nome no envelope: com vários entregadores na mesma zona, o primeiro leva, por exemplo, 1 a 12 de 24 e o segundo 13 a 24, e cada cartão mostra a sua faixa. Quando a lista veio de PDF de intimações, os PDFs gerados pelo app levam `ROTA ZONA  3/24` (ou `ROTA CENTRO`, ou `ROTA` com o nome do entregador nas rotas sem zona) na 2ª página, na linha do rótulo DESTINATÁRIO, que aparece na janela do envelope. A posição é medida em cada intimação: nada do texto original é coberto, o nome é abreviado se precisar, e intimação sem espaço livre sai sem número, com aviso na tela dizendo a página. **Numerar os envelopes nos PDFs** (menu "Todas as rotas") desliga. O arquivo enviado não é alterado; mover uma parada renumera (a tela avisa quais intimações reimprimir).
+Cada rota numera as suas entregas na ordem de visita (**N/total**), na tela, na rota impressa e no CSV (coluna `numero`). A contagem é por nome no envelope: com vários entregadores na mesma zona, o primeiro leva, por exemplo, 1 a 12 de 24 e o segundo 13 a 24, e cada cartão mostra a sua faixa. Quando a lista veio de PDF de intimações, os PDFs gerados pelo app levam `ROTA ZONA  3/24` (ou `ROTA CENTRO`, ou `ROTA` com o nome do entregador nas rotas sem zona) na 2ª página, na linha do rótulo DESTINATÁRIO, que aparece na janela do envelope. A posição é medida em cada intimação: nada do texto original é coberto e o nome é abreviado se precisar. Para proteger o código de barras, o número não é impresso quando há texto, imagem ou desenho no lugar dele, ou quando o app não consegue verificar; a intimação sai sem número, com aviso na tela dizendo a página. **Numerar os envelopes nos PDFs** (menu "Todas as rotas") desliga. O arquivo enviado não é alterado; mover uma parada renumera (a tela avisa quais intimações reimprimir).
 
 ## Aparência
 
@@ -307,7 +332,7 @@ A fonte é a **Bahnschrift** (já vem no Windows); em outros sistemas cai para u
 - **Elenco lembrado no navegador.** Ao calcular, nomes e casas dos entregadores e os ajustes ficam no
   `localStorage` deste navegador (nunca no servidor). "Esquecer" remove; "Apagar dados da sessão" apaga a
   lista do dia, mas não o elenco.
-- **PDF escaneado** não é lido (sem OCR). O limite de 9 intermediários por link do Maps é o documentado:
+- **PDF escaneado** não é lido (sem OCR); no PDF de intimações, confira na revisão as páginas não lidas. O limite de 9 intermediários por link do Maps é o documentado:
   confirme no seu uso. O app não tem login: rode só em `127.0.0.1`.
 
 ## Estrutura
