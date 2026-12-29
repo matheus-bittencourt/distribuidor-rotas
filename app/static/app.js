@@ -849,7 +849,6 @@ function solveClick() {
   }
   if (b.classList.contains("armed") && Date.now() - (b._armedAt || 0) < 600) return;
   clearTimeout(b._t); b.classList.remove("armed");
-  clearSent(); clearPrinted();
   solve();
 }
 
@@ -870,10 +869,14 @@ const CALC_KEY = "distribuidor.calculo.v1";
 function calcSnapshot() {
   const body = solveBody();
   body.depot.address ||= state.cfg.default_depot;   // em branco é o ponto padrão, que volta escrito depois de recarregar
+  // quem atende uma zona, as trocas de lado e as zonas de risco não têm ordem: tirar e pôr de volta não é mudança
+  body.zones = body.zones.map((z) => ({ ...z, drivers: [...z.drivers].sort((a, b) => a - b) }));
+  body.side_rules = sortedByText(body.side_rules);
   const risk = R.list.filter((z) => z.active && !rExpired(z))
     .map((z) => [z.kind, z.poly, z.street, z.bairro, z.num_from, z.num_to, z.side]);
-  return JSON.stringify([body, risk]);
+  return JSON.stringify([body, sortedByText(risk)]);
 }
+const sortedByText = (list) => list.map((x) => [JSON.stringify(x), x]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, x]) => x);
 function loadCalc() { try { return JSON.parse(sessionStorage.getItem(CALC_KEY)); } catch { return null; } }
 function saveCalc(snap) { try { sessionStorage.setItem(CALC_KEY, JSON.stringify({ job: state.job, snap })); } catch {} }
 function clearCalc() { try { sessionStorage.removeItem(CALC_KEY); } catch {} }
@@ -901,7 +904,9 @@ async function solve() {
   try {
     const snap = calcSnapshot();   // o que foi enviado: uma mudança feita durante o cálculo já conta como desatualizado
     await post(`/api/jobs/${state.job}/solve`, solveBody());
-    clearCalc();   // o servidor aceitou: o registro anterior não vale mais, nem se a página recarregar agora
+    // o servidor aceitou: o registro e as marcas do resultado anterior não valem mais, nem se a página recarregar agora
+    // (recusado o pedido, continuam valendo)
+    clearCalc(); clearSent(); clearPrinted(); state.sent = []; state.printed = [];
     try {   // lembra com qual predefinição este cálculo foi feito (para o veredito e para um recarregamento)
       const m = JSON.parse(sessionStorage.getItem(PRESET_KEY) || "{}");
       m[state.job] = document.querySelector('input[name="preset"]:checked')?.value || "custom";
