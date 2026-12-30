@@ -91,11 +91,11 @@ def test_zona_pesada_com_carga_parecida_nao_piora_os_livres():
 
 
 def test_zona_pouco_acima_da_media():
-    # 0 tem 44 paradas de zona, média 40 por pessoa: fica só com a zona e os outros dois se equilibram
+    # 0 tem 44 paradas de zona, média 40 por pessoa: os três terminam com tempo parecido
     r, allowed = _run(zonas={0: 44}, resto=76, k=3, balance=1.0)
     t = _tempos(r)
-    assert _ok(r, allowed) and sorted(r.routes[0]) == list(range(44))
-    assert max(t[1:]) / min(t[1:]) < 1.35, t
+    assert _ok(r, allowed)
+    assert max(t[1:]) / min(t[1:]) < 1.35 and max(t) / min(t) < 1.35, t
 
 
 def test_redistribuicao_passa_do_primeiro_bloco_de_origens():
@@ -221,17 +221,55 @@ def test_pesos_da_faixa_por_criterio(by, fatias, faixa, monkeypatch):
     assert usados == {"_sectors": {fatias}, "_rebalance": {faixa}}
 
 
-@pytest.mark.parametrize("da_zona,quem_comeca", [(3, [0, 1, 2]), (9, [1, 2])])
-def test_quem_ja_tem_a_zona_quase_na_media_nao_comeca_com_o_restante(da_zona, quem_comeca, monkeypatch):
-    # 30 paradas e 3 entregadores (média 10): com 3 na zona o 0 tem folga; com 9 não começa com o restante
-    repartidos = []
+def test_o_restante_comeca_repartido_pela_folga_de_cada_um(monkeypatch):
+    # quem já tem uma zona pequena começa com uma fatia do restante menor que a dos outros
+    larguras = []
     original = S._sectors
 
     def espia(idx, drivers, *a, **kw):
-        repartidos.append((len(idx), list(drivers)))
+        if kw.get("widths") is not None:
+            larguras.append((list(drivers), list(kw["widths"])))
         return original(idx, drivers, *a, **kw)
 
     monkeypatch.setattr(S, "_sectors", espia)
-    pts, starts, allowed = _mapa({0: da_zona}, 30 - da_zona, 3)
+    pts, starts, allowed = _mapa({0: 6}, 24, 3)
     r = solve(pts, starts, DEPOT, _matriz, 120, 1.0, 4, allowed=allowed)
-    assert _ok(r, allowed) and (30 - da_zona, quem_comeca) in repartidos, repartidos
+    (quem, largura), = larguras
+    assert _ok(r, allowed) and quem == [0, 1, 2] and largura[0] < min(largura[1:]), (quem, largura)
+
+
+def _cinturao(na_zona, espalhamento, centro):
+    """200 paradas, 5 entregadores: zona de 0 e 1 (que partem do centro dela) e o resto numa área à parte."""
+    rng = np.random.default_rng(5)
+    starts = CASAS[:5].copy()
+    starts[:2] = centro
+    pts = np.vstack([centro + rng.normal(0, espalhamento, (na_zona, 2)),
+                     rng.uniform([-30.06, -51.23], [-30.01, -51.17], (200 - na_zona, 2))])
+    allowed = np.ones((200, 5), dtype=bool)
+    allowed[:na_zona, 2:] = False
+    return pts, starts, allowed
+
+
+@pytest.mark.parametrize("na_zona", [76, 84])      # 0,95 e 1,05 da média só em tempo parado
+def test_zona_longe_nao_recebe_restante_nem_faz_os_livres_rodarem_a_mais(na_zona):
+    pts, starts, allowed = _cinturao(na_zona, 0.03, np.array([-30.16, -51.12]))
+    r = solve(pts, starts, DEPOT, _matriz, 120, 1.0, 4, km_tolerance=0.15, allowed=allowed)
+    sozinhos = solve(pts[na_zona:], starts[2:], DEPOT, _matriz, 120, 1.0, 4, km_tolerance=0.15)
+    km, ref = sum(map(sum, r.leg_meters[2:])), sum(map(sum, sozinhos.leg_meters))
+    assert _ok(r, allowed) and len(r.routes[0]) + len(r.routes[1]) == na_zona, [len(x) for x in r.routes]
+    assert km <= 1.15 * ref, km / ref
+
+
+def test_zona_densa_e_perto_recebe_parte_do_restante():
+    # 1,05 da média em tempo parado, mas quase sem deslocamento: ainda tem folga
+    pts, starts, allowed = _cinturao(84, 0.003, np.array([-30.03, -51.20]))
+    r = solve(pts, starts, DEPOT, _matriz, 120, 1.0, 4, km_tolerance=0.15, allowed=allowed)
+    t = _tempos(r)
+    assert _ok(r, allowed) and len(r.routes[0]) + len(r.routes[1]) > 84, [len(x) for x in r.routes]
+    assert max(t) / min(t) < 1.15, t
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_zona_pesada_com_todas_as_paradas_nao_divide_por_zero():
+    r, allowed = _run(zonas={(0, 1): 40}, resto=0, k=4, balance=1.0)
+    assert _ok(r, allowed) and r.routes[2] == [] and r.routes[3] == []
