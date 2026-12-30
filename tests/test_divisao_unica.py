@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from test_pedestrian import _job_with
-from test_zone_groups import LESTE, SOBREPOSTA, _codes, _solve
+from test_zone_groups import LESTE, NORTE, SOBREPOSTA, _codes, _solve
 
 client = TestClient(main.app)
 A, B = {"label": "A"}, {"label": "B"}
@@ -123,8 +123,76 @@ def test_rotas_fora_da_faixa_de_km():
                                   "polygon": [[-30.21, -51.06], [-30.21, -51.04], [-30.19, -51.04], [-30.19, -51.06]]}]
     jid = _job_with([DUAS_NO_LESTE[0], longe])
     res = _solve(jid, zonas, drivers=[A, B])
-    assert res["out_of_band"] == ["A", "B"] == _fora_da_faixa(res)
+    assert res["out_of_band"] == ["B"]          # a zona distante, sozinha, não entra na média
     assert _solve(jid, zonas, drivers=[A, B], km_tolerance=None)["out_of_band"] == []
+
+
+def _rotas(*linhas):
+    """(km, entregas da zona, do restante) de cada rota da divisão única."""
+    return [{"route": "ABCDEF"[i], "km": km, "zone_deliveries": z, "rest_deliveries": r, "deliveries": z + r,
+             "balanced": True} for i, (km, z, r) in enumerate(linhas)]
+
+
+def test_zona_distante_nao_puxa_a_media_das_outras():
+    rotas = _rotas((89.4, 20, 0), (18.6, 0, 10), (19.4, 0, 10), (20.6, 0, 10))
+    assert main._out_of_band(rotas, 0.15) == ["A"]
+
+
+def test_duas_zonas_distantes_nao_se_escondem_na_media():
+    rotas = _rotas((90.0, 5, 0), (20.0, 0, 10), (88.0, 5, 0), (20.0, 0, 10), (20.0, 0, 10))
+    assert main._out_of_band(rotas, 0.15) == ["A", "C"]
+
+
+def test_so_rotas_de_zona_nao_esvaziam_a_media():
+    assert main._out_of_band(_rotas((100.0, 5, 0), (50.0, 5, 0), (10.0, 5, 0)), 0.15) == ["A", "B"]
+
+
+def test_entregadores_intercalados_com_zona_sem_nomes():
+    norte = [(-30.0150, -51.1500), (-30.0160, -51.1400)]
+    sul = [(-30.0800, -51.2000), (-30.0850, -51.1900)]
+    jid = _job_with(DUAS_NO_LESTE + norte + sul + TRINTA_FORA[:6])      # B0-1 Leste, B2-3 Norte, B4-5 Sul
+    zonas = [{"name": "Sul", "polygon": [[-30.09, -51.21], [-30.09, -51.18], [-30.07, -51.18], [-30.07, -51.21]]},
+             leste(drivers=[1]),
+             {"name": "Norte", "polygon": NORTE, "profile": "pe", "drivers": [2]}]
+    res = _solve(jid, zonas, drivers=[A, B, {"label": "C"}, {"label": "D"}])
+    a, b, c, d, s = res["drivers"]
+    assert LESTE_CODES <= _codes(b) and not LESTE_CODES & (_codes(a) | _codes(d))
+    assert _codes(c) == {"B2", "B3"} and c["mode"] == "pe"
+    assert _codes(s) == {"B4", "B5"} and s["label"] == "Sul" and s["unassigned"]
+    assert [x["balanced"] for x in res["drivers"]] == [True, True, False, True, False]
+    assert sorted(x for r in res["drivers"] for x in _codes(r)) == sorted(f"B{i}" for i in range(12))
+
+
+def _mover(jid, stop, to):
+    r = client.post(f"/api/jobs/{jid}/move", json={"stop": stop, "to": to, "preview": False})
+    assert r.status_code == 200, r.text
+    return client.get(f"/api/jobs/{jid}/result").json()
+
+
+def _contas(res):
+    return [(d["zone_deliveries"], d["rest_deliveries"]) for d in res["drivers"]]
+
+
+def test_ultima_entrega_da_zona_sai_e_volta():
+    jid = _job_with(DUAS_NO_LESTE[:1] + TRINTA_FORA[:6])
+    res = _solve(jid, [leste(drivers=[0])], drivers=[A, B])
+    stop = next(x["id"] for s in res["drivers"][0]["stops"] for x in s["deliveries"] if x["code"] == "B0")
+    (za, ra), (zb, rb) = _contas(res)
+    fora = _mover(jid, stop, 1)
+    assert _contas(fora) == [(0, ra), (zb, rb + 1)] and fora["zones"][0]["deliveries"] == 1
+    assert fora["drivers"][0]["group"] == "Leste"
+    volta = _mover(jid, stop, 0)
+    assert _contas(volta) == [(za, ra), (zb, rb)] and volta["zones"][0]["deliveries"] == 1
+
+
+def test_fora_da_faixa_depois_de_quem_leva_e_mover():
+    longe = [[-30.21, -51.06], [-30.21, -51.04], [-30.19, -51.04], [-30.19, -51.06]]
+    jid = _job_with([(-30.2000, -51.0500), TRINTA_FORA[0]])
+    res = _solve(jid, [{"name": "Longe", "polygon": longe, "drivers": [0]}], drivers=[A, B])
+    assert res["out_of_band"] == ["A"]
+    assert client.post(f"/api/jobs/{jid}/quem", json={"driver": 0, "name": "Duda"}).status_code == 200
+    after = _mover(jid, res["drivers"][0]["stops"][0]["deliveries"][0]["id"], 1)
+    assert after["out_of_band"] == [] and after["drivers"][0]["label"] == "Duda"      # só B tem entregas
 
 
 def test_zona_pesada_avisa():

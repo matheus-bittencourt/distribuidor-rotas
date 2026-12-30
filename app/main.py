@@ -756,11 +756,20 @@ def _absent_warnings(req: SolveIn, visits, stop_xy, rest_idx) -> list[str]:
 
 
 def _out_of_band(drivers: list[dict], tolerance: float | None) -> list[str]:
-    """Códigos das rotas da divisão única (e com entregas) cujo km foge da faixa em torno da média delas."""
+    """Códigos das rotas da divisão única (e com entregas) cujo km foge da faixa em torno da média. Como no cálculo,
+    a rota só de zona que sozinha passa da faixa sai da média (uma de cada vez, a mais longa primeiro), mas continua
+    conferida contra ela."""
     loaded = [d for d in drivers if d["balanced"] and d["deliveries"]]
     if tolerance is None or not loaded:
         return []
-    mean = sum(d["km"] for d in loaded) / len(loaded)
+    ref = list(loaded)
+    while True:
+        mean = sum(d["km"] for d in ref) / len(ref)
+        top = max((d for d in ref if d["zone_deliveries"] and not d["rest_deliveries"]), key=lambda d: d["km"],
+                  default=None)
+        if len(ref) == 1 or top is None or top["km"] <= (1 + tolerance) * mean:
+            break
+        ref.remove(top)
     return [d["route"] for d in loaded if abs(d["km"] - mean) > tolerance * mean]
 
 
