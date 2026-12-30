@@ -99,6 +99,13 @@ def test_exato_a_mais_de_300_m_sem_vizinhos_no_cep_fica_aproximado(geo):
     assert hit.lat == pytest.approx(-30.06, abs=0.0001) and (hit.precision, hit.doubt) == ("aproximado", "")
 
 
+def test_ponto_que_nao_veio_do_cep_diz_a_distancia(geo):
+    hit = geo._ibge("Rua Curta, 1000", "91000300")
+    assert hit.by_cep and hit.astray is None
+    fora = geocode.Geo(-30.15, -51.15, "aproximado", "Porto Alegre", "", "")      # outra rua de mesmo nome, do OSM
+    assert geo._doubt(fora, hit, "91000300").startswith("o CEP fica a 11 km")
+
+
 def test_cep_com_trechos_afastados_tem_motivo_proprio(geo):
     assert geo.geocode("Rua Partida", cep="94000100").doubt == "este CEP tem trechos afastados: confira o número"
 

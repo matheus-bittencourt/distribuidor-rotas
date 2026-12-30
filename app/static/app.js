@@ -506,6 +506,7 @@ function renderIngest(j) {
   const c = j.counts, r = j.report;
   state.okCount = c.ok || 0;
   state.multiFile = (j.files || []).length > 1;
+  state.fromPdf = (j.files || []).some((f) => f.method === "intimação de protesto");
   const box = $("s1report"); box.replaceChildren(); show("s1report");
   box.append(
     el("p", { class: "tally", id: "report-tally", hidden: "" }),
@@ -929,7 +930,8 @@ async function solve() {
   const t0 = Date.now();
   // só as rotas a pé e as zonas sem ninguém têm cálculo à parte: o resto é resolvido junto
   const apart = zonesPayload().filter((z) => !z.absent && (z.profile === "pe" || !z.drivers.length)).length;
-  const budget = (state.cfg.solver_seconds || 15) + 15 + 10 * apart + Math.round(state.okCount / 50);
+  const budget = (state.cfg.solver_seconds || 15) + 15 + 10 * apart + Math.round(state.okCount / 50)
+    + (state.fromPdf ? Math.round(state.okCount / 5) : 0);   // confere em cada intimação se há lugar para o código
   // O contador muda a cada segundo na tela; o leitor de tela ouve só o início e o fim.
   ["s2status", "empty-busy"].forEach((id) => $(id).setAttribute("aria-live", "off"));
   announce(`Calculando as rotas. Costuma levar até ${budget} segundos.`);

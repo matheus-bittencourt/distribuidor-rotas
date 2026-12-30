@@ -138,7 +138,8 @@ class LocalGeocoder:
         away = min((ibge.metres((geo.lat, geo.lon), p[1:]) for p in pts), default=0)
         if away <= ibge.COMPACT:
             return ""
-        if hit and hit.by_cep:           # a rua é a do CEP: o ponto do meio é que caiu entre dois núcleos
+        # a rua é a do CEP: o ponto do meio é que caiu entre dois núcleos
+        if hit and hit.by_cep and (geo.lat, geo.lon) == (hit.lat, hit.lon):
             return "este CEP tem trechos afastados: confira o número"
         km = f"{away / 1000:.0f}" if away >= 9950 else f"{away / 1000:.1f}".replace(".", ",")
         return f"o CEP fica a {km} km da rua achada: confira o endereço"
