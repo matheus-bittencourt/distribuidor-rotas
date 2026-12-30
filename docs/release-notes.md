@@ -15,8 +15,9 @@ Executável Windows para uso isolado (pen drive).
 - **Zonas de hoje:** você marca quais zonas salvas valem no dia.
 - **Quem veio hoje:** você desmarca quem faltou.
 - O que está fora das zonas, em zona desmarcada ou em zona sem ninguém presente é dividido entre todas as motos, com ou sem zona. As entregas de uma zona continuam só com os entregadores dela, e a rota mostra quanto é da zona e quanto é do restante.
-- "Carga parecida" passa a buscar km e tempo parecidos; o número de entregas pode variar.
-- A tela avisa zona pesada, zona em que ninguém veio e rota fora da faixa de km.
+- "Carga parecida" passa a buscar km e tempo parecidos; o número de entregas pode variar. "Menos km no total" também deixa de igualar entregas.
+- A tela avisa zona pesada, zona em que ninguém veio e rota fora da faixa de km (o aviso de km pode aparecer também nas opções prontas).
+- Dias grandes calculam mais rápido.
 
 **Rotas e envelopes**
 

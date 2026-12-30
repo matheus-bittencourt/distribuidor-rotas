@@ -1,4 +1,7 @@
 """Cálculo único: zonas de moto com presentes e o restante são divididos juntos; a zona não perde entregas."""
+import re
+from dataclasses import replace
+
 from fastapi.testclient import TestClient
 
 from app import main
@@ -204,6 +207,36 @@ def test_zona_pesada_avisa():
 def test_zona_pesada_sem_outra_moto_nao_avisa():
     res = _solve(_job_with(CINCO), [leste(drivers=[0])], drivers=[A])
     assert res["zones"][0]["warning"] == ""
+
+
+def test_aviso_de_zona_pesada_acompanha_o_mover():
+    vinte = [(-30.0250 - 0.0015 * i, -51.1900) for i in range(20)]
+    jid = _job_with(vinte + TRINTA_FORA[:3])
+    res = _solve(jid, [leste(drivers=[0])], drivers=[A, B])
+    aviso = res["zones"][0]["warning"]
+    assert re.search(r"levam até \d+,\d h, bem mais que as \d+,\d h médias", aviso), aviso
+    movidas = []
+    for stop in [x["id"] for s in res["drivers"][0]["stops"] for x in s["deliveries"]]:
+        res = _mover(jid, stop, 1)
+        movidas.append(stop)
+        if not res["zones"][0]["warning"]:
+            break
+    assert res["zones"][0]["warning"] == "" and len(movidas) < 20
+    for stop in reversed(movidas):
+        res = _mover(jid, stop, 0)
+    assert "outros entregadores" in res["zones"][0]["warning"]
+
+
+def test_aviso_de_zona_a_pe_nao_muda_ao_mover(monkeypatch):
+    monkeypatch.setattr(main, "SETTINGS", replace(main.SETTINGS, pedestrian_max_hours=0.1))
+    jid = _job_with(CINCO)
+    res = _solve(jid, [leste(drivers=[0], profile="pe")], drivers=[A, B, {"label": "C"}])
+    aviso = res["zones"][0]["warning"]
+    assert re.fullmatch(r"A rota mais longa a pé leva cerca de \d+,\d h, acima de 0,1 h\. "
+                        r"Coloque mais entregadores nesta zona\.", aviso), aviso
+    origem, destino = (1, 2) if res["drivers"][1]["stops"] else (2, 1)
+    after = _mover(jid, res["drivers"][origem]["stops"][0]["deliveries"][0]["id"], destino)
+    assert after["zones"][0]["warning"] == aviso
 
 
 def test_previa_divisa_e_lado_aceitam_zona_ausente():

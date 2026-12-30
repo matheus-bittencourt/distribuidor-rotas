@@ -773,6 +773,23 @@ def _out_of_band(drivers: list[dict], tolerance: float | None) -> list[str]:
     return [d["route"] for d in loaded if abs(d["km"] - mean) > tolerance * mean]
 
 
+def _zone_warning(zone: zonegroups.ZoneSpec, shared: bool, drivers: list[dict]) -> str:
+    """Aviso de zona pesada, com as rotas como estão. `shared`: zona de moto da divisão única, que tem entregas."""
+    def hours(minutes):
+        return str(round(minutes / 60, 1)).replace(".", ",")
+
+    longest = max((d["total_min"] for d in drivers if d["index"] in zone.drivers), default=0)
+    others = [d["total_min"] for d in drivers if d["balanced"] and d["stops"] and d["index"] not in zone.drivers]
+    if zone.profile == "pe" and longest > SETTINGS.pedestrian_max_hours * 60:
+        limit = f"{SETTINGS.pedestrian_max_hours:g}".replace(".", ",")
+        return (f"A rota mais longa a pé leva cerca de {hours(longest)} h, acima de {limit} h. "
+                "Coloque mais entregadores nesta zona.")
+    if shared and others and longest > 1.3 * (sum(others) / len(others)):
+        return (f"As rotas desta zona levam até {hours(longest)} h, bem mais que as "
+                f"{hours(sum(others) / len(others))} h médias dos outros entregadores. Considere mais entregadores nela.")
+    return ""
+
+
 def _number(drivers: list[dict]) -> None:
     """Código de cada rota, pela posição na lista, e N/total de cada entrega dela, na ordem de visita."""
     for i, d in enumerate(drivers):
@@ -1151,25 +1168,18 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 f"A rota a pé tem {walker['deliveries']} entregas e leva cerca de {round(walker['total_min'] / 60, 1)} h, "
                 f"acima de {SETTINGS.pedestrian_max_hours:g} h. Considere dividir a zona do Centro com outro entregador.")
         near = zonegroups.near_border(stop_xy, specs)
+
+        def shared(zi):
+            return zi in joint and bool((labels == zi).any())
+
         zones_out = []
         for zi, z in enumerate(specs):
-            members = [drivers_out[g] for g in z.drivers]
-            longest = max((m["total_min"] for m in members), default=0)
-            others = [d["total_min"] for d in drivers_out if d["balanced"] and d["stops"] and d["index"] not in z.drivers]
-            warn = ""
-            if z.profile == "pe" and longest > SETTINGS.pedestrian_max_hours * 60:
-                warn = (f"A rota mais longa a pé leva cerca de {round(longest / 60, 1)} h, acima de "
-                        f"{SETTINGS.pedestrian_max_hours:g} h. Coloque mais entregadores nesta zona.")
-            elif zi in joint and others and (labels == zi).any() and longest > 1.3 * (sum(others) / len(others)):
-                warn = (f"As rotas desta zona levam até {round(longest / 60, 1)} h, bem mais que as "
-                        f"{round(sum(others) / len(others) / 60, 1)} h médias dos outros entregadores. "
-                        "Considere mais entregadores nela.")
             zones_out.append({
                 "name": z.name, "profile": z.profile, "polygon": z.polygon.tolist(), "drivers": z.drivers,
                 "unassigned": zi in no_crew,
                 "visits": int((labels == zi).sum()),
                 "deliveries": int(sum(len(visits[j]) for j in np.flatnonzero(labels == zi))),     # só as da zona
-                "near_border": near[zi], "warning": warn,
+                "near_border": near[zi], "warning": _zone_warning(z, shared(zi), drivers_out),
             })
         failed = []                      # páginas sem lugar para o número, por PDF (com o nome, se há mais de um)
         if job.sources:
@@ -1275,6 +1285,8 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             drivers = [nsrc if d["index"] == src else nto if d["index"] == to else d for d in res_["drivers"]]
             _number(drivers)      # cada rota conta a sua: só as duas mexidas mudam de números
             res_["out_of_band"] = _out_of_band(drivers, req.km_tolerance)
+            res_["zones"] = [{**z, "warning": _zone_warning(spec, shared(zi), drivers)}
+                             for zi, (spec, z) in enumerate(zip(specs, res_["zones"]))]
             res_["drivers"] = drivers      # só depois de numeradas: um PDF ou CSV pode ser pedido a qualquer momento
             res_["total_min"] += nsrc["total_min"] + nto["total_min"] - old_total
             sh = [(d["main_zone_share"], d["count"]) for d in res_["drivers"] if d["index"] < len(crew) and d["count"] and not d["group"]]

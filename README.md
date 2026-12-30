@@ -136,10 +136,10 @@ não conta como em branco.
 | Só Porto Alegre | Endereço sem cidade é consultado "em Porto Alegre"; cidade da região metropolitana no texto ou no resultado do mapa, ou ponto fora do município, vai para **revisar**. Casas de entregadores podem ficar fora de POA. |
 | Descartar CPF, dívida etc. | Colunas sensíveis caem pelo cabeçalho; o restante passa por regex local (CPF, CNPJ, valores, telefone, e-mail, datas, números longos) **antes** de qualquer uso de IA; a saída da IA é mascarada e conferida contra a linha original. |
 | Arquivos apagados | O arquivo nunca vai para disco. Dados só em memória, somem depois de 10 h sem uso ou no botão "Apagar dados da sessão". |
-| Centenas de linhas, por zonas | Cada parada é associada a uma das 10 zonas da cidade (`app/zones.json`). **A zona pesa no máximo 15%** (controle "Peso das zonas", padrão 10%): ela puxa as paradas para o centro da zona e penaliza levemente paradas fora da zona do entregador, mas a carga (km e tempo) vem antes. A tela mostra a zona principal de cada entregador e a % de paradas dentro dela. |
+| Centenas de linhas, por zonas | Cada parada é associada a uma das 10 zonas da cidade (`app/zones.json`). **A zona pesa no máximo 15%** (controle "Peso das zonas", padrão 10%): ela puxa as paradas para o centro da zona e penaliza levemente paradas fora da zona do entregador, mas a carga vem antes. A tela mostra a zona principal de cada entregador e a % de paradas dentro dela. |
 | Enviar ao entregador | Dois botões por entregador: **Rota** (paradas na ordem, com nome, endereço e código) e **Links** (só os links do Maps, em trechos de até 10 paradas), para enviar em duas mensagens seguidas no WhatsApp. **Imprimir** gera a lista **completa** do entregador (todas as paradas e entregas, sem o corte de 10 dos links), em A4, com coluna de conferência; "Imprimir todas" põe um entregador por folha. |
 | Várias entregas no mesmo endereço | Entregas no mesmo ponto (casa ou condomínio, com Bloco/apto diferentes) viram **uma parada só**: o entregador para uma vez, o Maps não repete o ponto e o tempo parado soma `EXTRA_DELIVERY_SECONDS` (45 s) por entrega a mais. A lista e o CSV continuam com uma linha por entrega. |
-| Equilíbrio entre entregadores | Vale para todas as motos presentes, com ou sem zona. Com a margem de km preenchida (padrão ±15%), iguala o **tempo de rota** e mantém o km dentro da faixa; o número de entregas não pesa (já entra no tempo parado). Sem a margem, "Igualar entre os entregadores" escolhe o que pesa mais (padrão: **km**, peso 6:1:1 para km, entregas e tempo); **Quantidade de paradas** continua disponível. Método: fatias a partir da partida → largura ajustada por uma medida combinada → paradas movidas da rota mais sobrecarregada para as folgadas, medindo o efeito real em cada rota, em 3 passadas com reordenação. "Quanto igualar" vai de 0% (só proximidade) a 100%. A tela mostra a diferença menor×maior de km e tempo; as entregas aparecem como informação. |
+| Equilíbrio entre entregadores | Vale para todas as motos presentes, com ou sem zona. Com a margem de km preenchida (padrão ±15%), iguala o **tempo de rota** e mantém o km dentro da faixa; o número de entregas não pesa (já entra no tempo parado), a não ser que você escolha **Quantidade de paradas**, que continua igualando as paradas. Sem a margem, "Igualar entre os entregadores" escolhe o que pesa mais (padrão: **km**, peso 6:1:1 para km, entregas e tempo); **Quantidade de paradas** continua disponível. Método: fatias a partir da partida → largura ajustada por uma medida combinada → paradas movidas da rota mais sobrecarregada para as folgadas, medindo o efeito real em cada rota, em 3 passadas com reordenação. "Quanto igualar" vai de 0% (só proximidade) a 100%. A tela mostra a diferença menor×maior de km e tempo; as entregas aparecem como informação. |
 | Início/fim | Motos saem do ponto padrão (ou da casa, se informada, ou do ponto da zona) e **terminam no ponto de chegada**. Rotas a pé saem do ponto escolhido e **terminam na última entrega**. |
 | Distância por tempo | Matriz de tempos (OSRM por ruas, ou estimativa por linha reta) + tempo de parada. |
 | Limite de pontos no Maps | Links encadeados de até 10 paradas (9 intermediárias + destino do trecho). O 1º link omite a origem, então o Maps usa a **localização atual**; o último termina no ponto de chegada (a pé: na última parada). |
@@ -261,18 +261,18 @@ Opcional. Em **Zonas por entregador** (etapa dos entregadores) dá para desenhar
 - **Lados par e ímpar:** com **Separar lados par e ímpar nas divisas** (desmarcado por padrão), as entregas de uma rua com a mesma paridade, até a margem de cada zona (padrão 60 m) em volta do contorno, vão juntas para o lado da divisa em que o grupo está mais "para dentro". A lista **Ruas na divisa** mostra cada lado, avisa quando a posição é **estimada** (o mapa não tem referência daquele lado) e deixa trocar; a troca fica salva em `data/zonas.json`. A zona a pé do Centro não entra. O localizador offline passou a estimar um número pelos vizinhos do mesmo lado.
 - **Precedência:** 1) a zona a pé do Centro (fixa) vence sempre: entrega dentro dela vai para o entregador a pé, mesmo que também caia numa zona desenhada (a tela avisa quantas); 2) depois, as zonas na ordem da lista (parada em duas zonas fica com a primeira, com aviso); 3) o resto vira o restante, para qualquer moto presente.
 - **Um entregador só em uma zona** (e ao menos um por zona quando a opção de exigir está marcada). Quem atende aparece como chips (toque para tirar) e se adiciona pela lista "Adicionar entregador…"; quem já está em outra zona não aparece nela. Com a opção marcada, enquanto houver zona sem entregador **Calcular rotas fica bloqueado** e a tela diz qual zona falta, e restante sem nenhuma moto presente para o cálculo com uma mensagem clara. Zona em que todos faltaram não bloqueia.
-- **Equilíbrio e resultado:** as motos de zona e as sem zona são comparadas juntas. Cada rota de zona diz quanto é de cada um ("18 da zona + 12 do restante") e a linha da zona conta só as entregas dela. As faixas e o veredito valem para as rotas de moto da divisão e olham o tempo e, quando alguma rota sai da faixa de km, o km; a tela diz quais saíram ("Rotas B e D ficaram fora da faixa de km: as zonas delas não permitem dividir mais."). Ficam à parte, com barras hachuradas, as rotas a pé e as das zonas sem entregador (ex.: "4 rotas prontas (2 de moto na divisão + 1 de zona à parte + 1 a pé)"). Com zona pesada, o veredito não diz que as rotas estão equilibradas. Os avisos ficam num bloco recolhível quando são vários.
+- **Equilíbrio e resultado:** as motos de zona e as sem zona são comparadas juntas. Cada rota de zona diz quanto é de cada um ("18 da zona + 12 do restante") e a linha da zona conta só as entregas dela. As faixas e o veredito valem para as rotas de moto da divisão e olham o tempo e, quando alguma rota sai da faixa de km, o km (sem margem de km, o km sempre conta); a tela diz quais saíram. Só a rota que leva apenas entregas da própria zona põe a culpa nela ("Rota C ficou fora da faixa de km: a zona dela não permite dividir mais."); as outras só dizem que saíram ("Rotas B e D ficaram fora da faixa de km."). Ficam à parte, com barras hachuradas, as rotas a pé e as das zonas sem entregador (ex.: "4 rotas prontas (2 de moto na divisão + 1 de zona à parte + 1 a pé)"). Com zona pesada ou rota fora da faixa, o veredito não diz que as rotas estão equilibradas. Os avisos ficam num bloco recolhível quando são vários.
 - **Faixa de borda (Avançado):** por zona, em metros (padrão 0). Como o endereço é a rua, uma entrega pode cair do outro lado da linha; o resumo mostra quantas paradas ficam a até 80 m do contorno para conferir.
-- **Tempo de cálculo:** as zonas de moto e o restante são resolvidos numa chamada só; rotas a pé e zonas sem entregador, à parte. Medido com `python scripts/measure_split.py` (1500 entregas fictícias em 1000 paradas, 11 motos, 3 zonas com 5 delas, "Carga parecida", ±15%), pelas ruas do pacote de mapa 2026.11.14, num Ryzen 5 3600 com 16 GB, uma medição de cada:
+- **Tempo de cálculo:** as zonas de moto e o restante são resolvidos numa chamada só; rotas a pé e zonas sem entregador, à parte. Medido com `python scripts/measure_split.py` (1500 entregas fictícias em 1000 paradas, 11 motos, 3 zonas com 5 delas, "Carga parecida", ±15%), pelas ruas do pacote de mapa 2026.11.14, num Ryzen 5 3600 com 16 GB, uma medição de cada. A versão anterior buscava a divisão por 30 s; o padrão agora é 15 s (`SOLVER_SECONDS` muda):
 
   | | Antes (zonas à parte) | Divisão única |
   |---|---|---|
-  | Tempo de cálculo | 65,4 s | 80,2 s |
-  | Km total | 898 | 846 |
-  | Km das motos (menor a maior) | 40,5 a 104,7 | 65,5 a 104,7 |
-  | Tempo das motos (menor a maior) | 5h51 a 13h09 | 8h42 a 13h09 |
+  | Tempo de cálculo | 65,4 s | 48,4 s |
+  | Km total | 898 | 845 |
+  | Km das motos (menor a maior) | 40,5 a 104,7 | 62,8 a 104,7 |
+  | Tempo das motos (menor a maior) | 5h51 a 13h09 | 8h40 a 13h09 |
 
-  A rota de 13h09 é a de uma zona pesada com uma pessoa só, que não recebe ajuda. Passa da meta de 60 s nas duas versões.
+  A rota de 13h09 é a de uma zona pesada com uma pessoa só, que não recebe ajuda. A meta de 60 s agora é cumprida.
 
 ## Entregadores cadastrados e relatório de km
 
@@ -313,7 +313,7 @@ A fonte é a **Bahnschrift** (já vem no Windows); em outros sistemas cai para u
 | `WALK_SPEED_KMH` / `WALK_DETOUR_FACTOR` / `PEDESTRIAN_MAX_HOURS` | 4,5 / 1,25 / 8 | Estimativa a pé (sem OSRM de pedestre) e limite do aviso de rota longa. |
 | `KM_TOLERANCE` | 0,15 | Faixa de km em torno da média (±15%); 0 = tentar igualar os km. Editável na tela. |
 | `ZONE_WEIGHT` | 0,10 | Peso das zonas, de 0 a 0,15 (teto fixo: valores maiores são cortados em 0,15). |
-| `SERVICE_SECONDS` / `SOLVER_SECONDS` | 120 / 30 | Tempo por parada; orçamento de cálculo. |
+| `SERVICE_SECONDS` / `SOLVER_SECONDS` | 120 / 15 | Tempo por parada; orçamento de cálculo. |
 | `DELIVERY_TOLERANCE_SECONDS` | 60 | Folga somada a **cada entrega** no tempo parado (ajustável na tela, em "Ajustes da divisão"). Paradas com várias entregas recebem a folga de cada uma. |
 | `EXTRA_DELIVERY_SECONDS` | 45 | Tempo parado a mais por entrega adicional no mesmo ponto. |
 
@@ -327,13 +327,13 @@ A fonte é a **Bahnschrift** (já vem no Windows); em outros sistemas cai para u
 - **Geocodificação gratuita é lenta.** O Nominatim público permite ~1 req/s: 900 endereços ≈ 15 min,
   2000 ≈ 35 min, e é uso pesado para um servidor gratuito. Para a rotina diária, um Nominatim próprio
   (recorte do Sul do Brasil) resolve; o app precisaria de Docker, que não está instalado nesta máquina.
-- **Igualar custa km no total.** Medido com 1400 entregas reais e 14 entregadores saindo do mesmo ponto:
+- **Igualar custa km no total.** Numa medição anterior, quando as entregas também eram igualadas, com 1400 entregas reais e 14 entregadores saindo do mesmo ponto:
   agrupar por manchas de bairro deixa km 33–120, entregas 90–112 e tempo 5,3–8,7 h (soma ~750 km); igualar só
   os km deixa entregas de 8 a 170; o método atual (km prioritário, 100%) deixa km 79–86 (9%), entregas 97–103
   (6%) e tempo 7,1–7,3 h (3%), mas com ~1140 km no total (+50%) e rotas que se cruzam pela cidade, porque quem
   moraria perto passa a rodar mais para igualar. Intensidades menores trocam equilíbrio por menos km.
 - **Tolerância na diferença de km (padrão: ±15%).** Em branco, o app tenta igualar os km. Com um valor (ex.: ±30%),
-  o tempo vira o alvo e o km só é penalizado fora da faixa. Medido na mesma amostra quando as entregas também eram
+  o tempo vira o alvo e o km só é penalizado fora da faixa. Numa medição anterior, na mesma amostra, quando as entregas também eram
   igualadas: km igual →
   km 76–85 (11%), entregas 5%, tempo 7%, 1119 km no total; faixa de ±30% → km 62–93 (33%), entregas 6%,
   tempo 10%, 988 km (−12%). A maior parte do custo de km vem de equilibrar entregas e tempo (cerca de +30%

@@ -7,14 +7,17 @@ computador, e zonas, entregadores e demais arquivos do app ficam numa pasta temp
 """
 from __future__ import annotations
 
+import atexit
 import os
 import random
+import shutil
 import sys
 import tempfile
 import time
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="medicao-"))
+atexit.register(shutil.rmtree, TMP, ignore_errors=True)
 # o geocodificador de teste dá qualquer posição; as de verdade são postas à mão, logo abaixo
 os.environ.update(GEOCODER="fake", GEOCACHE=str(TMP / "geocache.csv"), MATRIX="local", LLM_PROVIDER="none",
                   OFFLINE="1", VIACEP="0")
