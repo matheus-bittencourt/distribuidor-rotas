@@ -3,7 +3,8 @@
 Problema: cada entregador sai do PRÓPRIO ponto de partida e todos terminam no MESMO ponto final; o custo é
 tempo de deslocamento + tempo parado. O que se quer igualar entre os entregadores é a CARGA: km rodados,
 entregas e tempo ao mesmo tempo (o critério escolhido ganha peso maior). Com o km em faixa, o número de
-entregas não pesa (salvo ao igualar por paradas): ele já aparece no tempo parado.
+entregas não pesa no resultado (salvo ao igualar por paradas), só na largura inicial das fatias: ele já aparece no
+tempo parado.
 
 Etapas:
   1. Setores: as paradas são agrupadas em "fatias de pizza" a partir do ponto de partida (k-means balanceado
@@ -49,7 +50,7 @@ MODE_WEIGHTS = {            # pesos (km, entregas, tempo) usados para medir a ca
 BALANCE_MODES = tuple(MODE_WEIGHTS)
 BAND_WEIGHTS = (6.0, 0.0, 1.0)        # km em faixa: peso do desvio ALÉM da faixa, entregas, tempo
 BAND_ADAPT_WEIGHTS = (0.25, 1.0, 1.0)  # na largura das fatias o km conta pouco; as entregas contam só aqui, para
-                                       # a divisão inicial de uma cidade desigual não prender o resultado
+                                       # reduzir o risco de uma cidade desigual prender o resultado num começo ruim
 BAND_STOPS_WEIGHTS = (6.0, 1.0, 1.0)  # os mesmos dois, ao igualar por quantidade de paradas
 BAND_STOPS_ADAPT_WEIGHTS = (0.25, 1.0, 1.0)
 KM_TIE_PEN = 0.2            # com km em faixa: entre equilíbrios equivalentes, vence o menor km total
