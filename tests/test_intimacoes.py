@@ -143,6 +143,14 @@ def test_nome_de_bloco_que_nao_fecha_o_trecho_nao_e_cortado(bloco):
     assert rua == f"RUA DAS FLORES, 8234 {esperado}"
 
 
+@pytest.mark.parametrize("rua, limpa, compl", [
+    ("RUA DAS FLORES 46 APTO 9 BL A-2", "RUA DAS FLORES, 46 BL A-2", "APTO 9"),          # nome de bloco com traço
+    ("RUA DAS FLORES, ATE 997, 46", "RUA DAS FLORES, 46", "ATE 997"),                    # sem vírgula dobrada
+])
+def test_limpeza_nao_deixa_pedacos(rua, limpa, compl):
+    assert intimacoes._clean_street(rua)[:2] == (limpa, compl)
+
+
 def test_via_interna_busca_pela_via_de_acesso():
     pages = _intimacao("FULANO", "CPF 000.000.000-00",
                        "RUA DO LAGO 20 PROTASIO 12000   - VERDES CAMPOS  - CEP 91260-000 - PORTO ALEGRE/RS",

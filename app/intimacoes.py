@@ -58,7 +58,7 @@ def is_intimacao(pages: list[str]) -> bool:
 # O nome do bloco só sai junto do apartamento e se fechar o trecho: em "BLOCO SOL NASCENTE" não se sabe onde
 # ele acaba, e cortar no meio é pior que deixar. "LOJA 83 E 84" sai inteiro.
 _COMPL = re.compile(
-    r"\bAP(?:TO?)?\.?:?\s*\d+[A-Z]?\s+(?:BLOCO|BL)\.?\s+[A-Z]+(?=\s*(?:[-,]|$))"
+    r"\bAP(?:TO?)?\.?:?\s*\d+[A-Z]?\s+(?:BLOCO|BL)\.?\s+[A-Z]+(?=\s*(?:,|$))"
     r"|\b(?:SALAS?|SL|LOJAS?|LJS?|CONJ|CJ|APTO|APT|AP|BLOCO|BL|ANDAR|PAVMTO|GALPAO|BOX|CX\s*PST|CAIXA POSTAL)"
     r"\.?:?\s*-?\s*(?:\d+[A-Z]?|[A-Z]\d+)\b(?:\s+E\s+\d+\b)?")
 # Faixa de numeração do CEP ("DE 7301 ATE 8457", "ATE 6173 - LADO PA"): não é o número da casa. Só conta
@@ -78,7 +78,7 @@ def _clean_street(rua: str, bairro: str = "") -> tuple[str, str, str]:
     rua = re.sub(r"^(\w+\.?) \1\b", r"\1", rua)              # "RUA RUA X", "AVENIDA AVENIDA X"
     faixa = " ".join(m.group(0) for m in _FAIXA.finditer(rua))
     if faixa:
-        rua = re.sub(r"\s+,", ",", _FAIXA.sub(" ", rua))     # a vírgula depois da faixa volta ao nome
+        rua = re.sub(r"(?:\s*,)+", ",", _FAIXA.sub(" ", rua))     # a vírgula depois da faixa volta ao nome
         rua = re.sub(r"\s+", " ", rua).strip(" ,-")
     # A: cidade e bairro repetidos no fim do nome ("ANITA GARIBALDI MONT SERRAT PORTO AL")
     rua = re.sub(r"\s+PORTO\s+AL\w*\b", "", rua).strip()
