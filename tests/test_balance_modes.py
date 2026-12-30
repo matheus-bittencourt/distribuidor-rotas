@@ -9,10 +9,10 @@ from test_solver import _data
 DEPOT = np.array([-30.0262, -51.2062])
 
 
-def _uneven_city():
+def _uneven_city(seed=11):
     """Miolo denso perto da partida + uma região distante e esparsa: o caso em que a divisão por
     quantidade deixa um entregador rodando muito mais km que os outros."""
-    rng = np.random.default_rng(11)
+    rng = np.random.default_rng(seed)
     near = DEPOT + rng.normal(0, 0.012, (240, 2))
     far = np.array([-30.19, -51.19]) + rng.normal(0, 0.020, (40, 2))
     return np.vstack([near, far])
@@ -110,6 +110,20 @@ def test_km_tolerance_band_saves_km_and_keeps_time_balanced():
     km_b, _, hr_b = _loads(band, svc, dels)
     assert km_b.sum() <= km_s.sum() * 1.05
     assert _spread(hr_b) <= 0.25, hr_b
+
+
+@pytest.mark.parametrize("seed", [2, 3, 11])
+def test_band_holds_in_uneven_city_with_grouped_deliveries(seed):
+    """Cidade desigual e paradas com 1 a 4 entregas, na faixa padrão: a divisão inicial não pode prender o
+    resultado longe da faixa de km (as rotas saíam de 45 a 71 km, com até 19% de diferença de tempo)."""
+    pts = _uneven_city(seed)
+    dels = np.random.default_rng(4).integers(1, 5, len(pts))
+    svc = 120 + 45 * (dels - 1) + 60 * dels
+    r = solve(pts, np.tile(DEPOT, (5, 1)), DEPOT, lambda c: (estimated_matrix(c), estimated_dist_m(c)),
+              120, 1.0, 10, balance_by="km", stop_service=svc, stop_deliveries=dels, km_tolerance=0.15)
+    assert sorted(i for x in r.routes for i in x) == list(range(len(pts)))
+    km, _, hr = _loads(r, svc, dels)
+    assert np.abs(km / km.mean() - 1).max() <= 0.20 and _spread(hr) <= 0.08, (km, hr)
 
 
 def _band(pts, monkeypatch=None):

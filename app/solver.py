@@ -48,7 +48,8 @@ MODE_WEIGHTS = {            # pesos (km, entregas, tempo) usados para medir a ca
 }
 BALANCE_MODES = tuple(MODE_WEIGHTS)
 BAND_WEIGHTS = (6.0, 0.0, 1.0)        # km em faixa: peso do desvio ALÉM da faixa, entregas, tempo
-BAND_ADAPT_WEIGHTS = (0.25, 0.0, 1.0)  # na largura das fatias o km conta pouco
+BAND_ADAPT_WEIGHTS = (0.25, 1.0, 1.0)  # na largura das fatias o km conta pouco; as entregas contam só aqui, para
+                                       # a divisão inicial de uma cidade desigual não prender o resultado
 BAND_STOPS_WEIGHTS = (6.0, 1.0, 1.0)  # os mesmos dois, ao igualar por quantidade de paradas
 BAND_STOPS_ADAPT_WEIGHTS = (0.25, 1.0, 1.0)
 KM_TIE_PEN = 0.2            # com km em faixa: entre equilíbrios equivalentes, vence o menor km total
