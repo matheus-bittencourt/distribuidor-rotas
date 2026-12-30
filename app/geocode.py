@@ -29,6 +29,10 @@ class Geo:
     city: str = ""
     side: str = ""    # referência do lado da rua: "numero" | "lado" | "estimada" | "" (provedor não informa)
     note: str = ""    # aviso para conferir (ex.: rua deduzida pelo CEP)
+    doubt: str = ""   # motivo para não confiar sem o operador (o CEP e o endereço se contradizem)
+
+
+APPROX = "posição aproximada (rua, sem o número)"
 
 
 def _inside(lat: float, lon: float, box) -> bool:
@@ -175,10 +179,12 @@ def make_geocoder():
 
 def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lambda a, b: None,
                   geocoder=None, retry: bool = False) -> None:
-    """Preenche lat/lon/status das paradas 'pendente' (e 'revisar' se retry). Consultas iguais rodam uma vez."""
+    """Preenche lat/lon/status das paradas 'pendente' (e 'revisar' se retry). Consultas iguais rodam uma vez.
+    A que só espera a decisão da zona de risco já tem posição (talvez dada pelo operador): não é procurada de novo."""
     geocoder = geocoder or make_geocoder()
     # sem consulta (intimação não lida ainda sem endereço) ou com endereço de outra cidade não há o que procurar
-    pending = [s for s in stops if s.query and not s.city and (s.status == "pendente" or (retry and s.status == "revisar"))]
+    pending = [s for s in stops if s.query and not s.city and
+               (s.status == "pendente" or (retry and s.status == "revisar" and not s.risk))]
     remembered = 0
     if addrmemory.enabled():     # endereços que o operador já corrigiu em outro dia (opcional)
         rest = []
@@ -187,6 +193,7 @@ def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lamb
             if hit and in_region(*hit):
                 s.lat, s.lon, s.status, s.precision, s.reason = hit[0], hit[1], "ok", "manual", ""
                 s.side = s.note = ""
+                s.found = None
                 remembered += 1
             else:
                 rest.append(s)
@@ -217,7 +224,7 @@ def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lamb
     for s in pending:
         res = unique.get(key(s))
         s.lat = s.lon = None
-        s.note = ""
+        s.note, s.found = "", None
         if isinstance(res, Exception):
             s.status, s.reason = "revisar", f"falha na consulta ({type(res).__name__}); tente de novo"
         elif res is None:
@@ -226,9 +233,12 @@ def geocode_stops(stops: list[Stop], progress: Callable[[int, int], None] = lamb
             s.status, s.reason = "revisar", f"fora de Porto Alegre ({res.city}): entregas só na capital"
         elif not in_region(res.lat, res.lon):
             s.status, s.reason = "revisar", "fora de Porto Alegre"
+        elif res.doubt:      # a posição fica só como sugestão, fora de lat/lon: nada a trata como localizada
+            s.status, s.reason = "revisar", res.doubt
+            s.found = (res.lat, res.lon, res.precision, res.side, res.note)
         else:
             s.status, s.reason = "ok", ""
             s.lat, s.lon, s.precision, s.side, s.note = res.lat, res.lon, res.precision, res.side, res.note
             if res.precision == "aproximado":
-                s.reason = "posição aproximada (rua, sem o número)"
+                s.reason = APPROX
     return remembered

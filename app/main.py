@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from . import addrmemory, cover, driverstore, jobs, kmlog, parity, pedestrian, riskzones, routecode, stamp, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
 from .extract import COLUMN_LABELS, NeedMapping, check_city, extract, llm_provider, to_query
-from .geocode import geocode_stops, in_metro, in_region, make_geocoder
+from .geocode import APPROX, geocode_stops, in_metro, in_region, make_geocoder
 from .links import build_links
 from .models import ExtractReport, pending_unread
 from starlette.formparsers import MultiPartParser
@@ -160,6 +160,7 @@ class StopPatch(BaseModel):
     discard: bool | None = None
     restore: bool | None = None   # desfaz um descarte
     risk: Literal["incluir", "excluir"] | None = None   # zona de risco: incluir mesmo assim (só hoje) ou tirar
+    accept: bool | None = None    # CEP e endereço em contradição: aceita a posição sugerida
     apart: bool | None = None     # intimação não lida: "Vai separada" (False desfaz)
 
 
@@ -407,6 +408,10 @@ def _ingest(job: jobs.Job, mapping: dict | None = None) -> None:
             shown = "; ".join(f"{s.address} → {s.note.split(': ', 1)[-1].removesuffix(' (confira o nome da rua)')}" for s in by_cep[:5])
             more = f" e mais {len(by_cep) - 5} (marcados na rota)" if len(by_cep) > 5 else ""
             job.report.notes.append(f"{len(by_cep)} endereço(s) com o nome da rua incompleto, localizado(s) pelo CEP — confira: {shown}{more}.")
+        doubts = sum(s.status == "revisar" and s.found is not None for s in job.stops)
+        if doubts:
+            job.report.notes.append(f"{doubts} entrega{'s' if doubts > 1 else ''} em que o CEP e o endereço não combinam "
+                                    f"{'foram' if doubts > 1 else 'foi'} para a revisão.")
         job.state, job.message = "revisao", ""
     except Exception as exc:
         job.state, job.error = "erro", str(exc)
@@ -593,6 +598,14 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
             stop.before_discard = (stop.status, stop.reason, stop.risk, stop.risk_pick, stop.apart)
         riskzones.forget(stop)
         stop.status, stop.reason = "descartado", "descartado na revisão"
+    elif body.accept:
+        if stop.status != "revisar" or stop.found is None:
+            raise HTTPException(400, "Esta entrega não tem posição sugerida para aceitar.")
+        stop.lat, stop.lon, stop.precision, stop.side, stop.note = stop.found
+        stop.status, stop.reason, stop.found = "ok", APPROX, None
+        # não vai para a memória de endereços: a posição continua duvidosa, e o aceite vale só para esta lista
+        riskzones.forget(stop)
+        riskzones.apply([stop])
     elif body.coords:
         m = _COORDS.search(body.coords)
         if not m:
@@ -602,12 +615,13 @@ def patch_stop(job_id: str, stop_id: int, body: StopPatch):
             raise HTTPException(400, "Coordenadas fora de Porto Alegre.")
         stop.lat, stop.lon, stop.status, stop.precision, stop.reason = lat, lon, "ok", "manual", ""
         stop.side = stop.note = ""
+        stop.found = None
         addrmemory.remember(stop.src_query, lat, lon)
         riskzones.forget(stop)
         riskzones.apply([stop])
     elif body.address is not None:
         stop.address, stop.query, stop.status = body.address.strip(), to_query(body.address), "pendente"
-        stop.cep = find_cep(stop.address)
+        stop.cep, stop.found = find_cep(stop.address), None
         if not check_city(stop, stop.address):
             try:
                 _locate([stop])
@@ -816,7 +830,7 @@ def _slot(job: jobs.Job, stop, readers: dict) -> tuple[int, object] | None:
         if stop.src not in readers:
             readers[stop.src] = PdfReader(io.BytesIO(job.sources[stop.src]))
         job.slots[stop.id] = None
-        for p in stop.pages:
+        for p in reversed(stop.pages):          # o bloco do destinatário fica no fim; a frente é a mais pesada
             slot = stamp.find_slot(readers[stop.src].pages[p])
             if slot:
                 job.slots[stop.id] = (p, slot)

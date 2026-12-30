@@ -210,6 +210,7 @@ class _Reader:
 
     def __init__(self, page):
         self.page = page
+        self.operations = pageink.Operations(page.pdf)
         self.words: list[Word] = []
         self.ops: list = []
         self.names = DictionaryObject()                      # o mesmo /F1 pode ser outra fonte dentro de um formulário
@@ -236,7 +237,7 @@ class _Reader:
     def _walk(self, stream, resources, state: _State, depth: int) -> None:
         saved: list[_State] = []
         line, pen = pageink._IDENTITY, (0.0, 0.0)            # matriz do começo da linha e quanto já se andou nela
-        for operands, op in ContentStream(stream, self.page.pdf, "bytes").operations:      # bytes: a fonte decodifica
+        for operands, op in self.operations(stream):
             if op == b"q":
                 saved.append(state)
             elif op == b"Q":
@@ -344,7 +345,7 @@ def _run(text: str, cm, tm, size: float) -> Run:
     return Run(text, x, y, size * (sx * sx + sy * sy) ** 0.5, sx < 0 and abs(sx) > abs(sy))
 
 
-def _read(page) -> tuple[list[Run], list[Word]]:
+def _read(page) -> tuple[list[Run], list[Word], pageink.Operations]:
     reader = _Reader(page)
     out: list[Run] = []
 
@@ -353,15 +354,11 @@ def _read(page) -> tuple[list[Run], list[Word]]:
             out.append(_run(text.strip(), cm, tm, size))
 
     page.extract_xform_text(reader.flat(), orientations=(0, 90, 180, 270), visitor_text=visit)
-    return out, reader.words
+    return out, reader.words, reader.operations
 
 
 def text_runs(page) -> list[Run]:
     return _read(page)[0]
-
-
-def _overlaps(box, area) -> bool:
-    return box[0] < area[2] and box[2] > area[0] and box[1] < area[3] and box[3] > area[1]
 
 
 def _label_end(label: Run, words: list[Word]) -> float:
@@ -376,8 +373,8 @@ def _label_end(label: Run, words: list[Word]) -> float:
 
 
 def _find(page) -> Slot | None:
-    runs, words = _read(page)
-    ink = None
+    runs, words, operations = _read(page)
+    free = []              # lugares sem texto: (lugar, área)
     # o rótulo pode vir com espaços entre as letras, quando elas são desenhadas uma a uma
     for label in (r for r in runs if r.flipped and "".join(r.text.split()).upper().startswith("DESTINAT")):
         # linhas do bloco: alinhadas com o rótulo e logo "abaixo" dele na leitura (acima na página)
@@ -391,16 +388,16 @@ def _find(page) -> Slot | None:
         if start - end < MIN_ROOM:
             continue
         area = (end, label.y - 0.75 * MAX_SIZE, start, label.y + 0.25 * MAX_SIZE)
-        if any(_overlaps(w.box, area) for w in words):
-            continue
-        if ink is None:          # uma vez por página, e só depois de achar lugar livre de texto: custa mais
-            ink = pageink.boxes(page)
-            if ink is None:
-                return None
-        if any(_overlaps(box, area) for box in ink):
-            continue
-        return Slot(start, end, label.y)
-    return None
+        if not any(pageink._overlap(w.box, area) for w in words):
+            free.append((Slot(start, end, label.y), area))
+    if not free:
+        return None
+    # uma vez por página, e só depois de achar lugar livre de texto: custa mais
+    around = pageink._bbox([p for _, (x0, y0, x1, y1) in free for p in ((x0, y0), (x1, y1))])
+    ink = pageink.boxes(page, around, operations)
+    if ink is None:
+        return None
+    return next((slot for slot, area in free if not any(pageink._overlap(box, area) for box in ink)), None)
 
 
 def find_slot(page) -> Slot | None:

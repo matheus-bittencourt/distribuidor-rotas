@@ -1,4 +1,6 @@
 """Intimações de protesto em PDF. Textos fictícios no mesmo leiaute do arquivo real (duas páginas por intimação)."""
+import pytest
+
 from app import extract as ex
 from app import intimacoes
 
@@ -76,6 +78,77 @@ def test_regras_de_limpeza_do_endereco():
     assert f("RGEN NETO71SALA 404 CXPST 203") == "R GEN NETO, 71"                                       # E
     assert f("A.J.RENNER 2185") == "A. J. RENNER, 2185"                                                 # F
     assert f("AV .JOSE BONIFACIO 95") == "AV JOSE BONIFACIO, 95"
+
+
+def test_numero_que_e_parte_do_nome_nao_e_partido():
+    f = intimacoes.fix_street
+    assert f("RUA 31 DE FEVEREIRO 77") == "RUA 31 DE FEVEREIRO, 77"
+    assert f("AV 45 DE AGOSTO 8123 SALA 73") == "AV 45 DE AGOSTO, 8123"
+    assert f("RUA 31 DE FEVEREIRO") == "RUA 31 DE FEVEREIRO"
+    (e,), _ = intimacoes.parse(_intimacao("FULANO", "CPF 000.000.000-00",
+                               "RUA 31 DE FEVEREIRO 77   - CENTRO  - CEP 90000-000 - PORTO ALEGRE/RS", "AB000000000010BR"))
+    assert e.address == "RUA 31 DE FEVEREIRO, 77, CENTRO, PORTO ALEGRE/RS - CEP 90000-000"
+    assert e.query == ""   # não é via interna
+
+
+@pytest.mark.parametrize("linha, compl", [
+    ("AVENIDA DAS FLORES DE 7301 ATE 8457  -   - CENTRO", "DE 7301 ATE 8457"),
+    ("AVENIDA DAS FLORES - ATE 6173 - LADO PA   - CENTRO", "ATE 6173 - LADO PA"),
+    ("AVENIDA DAS FLORES DE 3 A 7457 LADO IMPAR   - CENTRO", "DE 3 A 7457 LADO IMPAR"),
+])
+def test_faixa_de_cep_nao_e_numero_da_casa(linha, compl):
+    (e,), _ = intimacoes.parse(_intimacao("FULANO", "CPF 000.000.000-00",
+                               linha + "  - CEP 90000-000 - PORTO ALEGRE/RS", "AB000000000011BR"))
+    assert e.address == "AVENIDA DAS FLORES, CENTRO, PORTO ALEGRE/RS - CEP 90000-000"
+    assert e.complement == compl
+
+
+@pytest.mark.parametrize("resto, limpa", [
+    ("8123", "RUA DAS FLORES, 8123"),
+    (", 8123", "RUA DAS FLORES, 8123"),
+    ("N 8123", "RUA DAS FLORES, 8123"),
+    ("NRO 8123", "RUA DAS FLORES, 8123"),
+    ("S/N", "RUA DAS FLORES S/N"),
+    (", CASA AZUL", "RUA DAS FLORES, CASA AZUL"),
+])
+def test_faixa_seguida_do_numero(resto, limpa):
+    sep = "" if resto.startswith(",") else " "
+    assert intimacoes.fix_street(f"RUA DAS FLORES DE 3 A 7457{sep}{resto}") == limpa
+
+
+def test_numero_de_porta_seguido_de_texto_fica():
+    assert intimacoes.fix_street("RUA DAS FLORES 8123 ATE O FIM") == "RUA DAS FLORES, 8123 ATE O FIM"
+
+
+@pytest.mark.parametrize("rua, limpa, compl", [
+    ("AV DAS FLORES7183-LJS 70077008", "AV DAS FLORES, 7183", "LJS 70077008"),
+    ("AV DAS FLORES 7264-BL87-", "AV DAS FLORES, 7264", "BL87"),
+    ("RUA DAS FLORES 7345 SALAK7", "RUA DAS FLORES, 7345", "SALA K7"),
+    ("RUA DAS FLORES8123 APT: 73", "RUA DAS FLORES, 8123", "APT: 73"),
+    ("RUA DAS FLORES 8234 APT 8765 BLOCO AZUL", "RUA DAS FLORES, 8234", "APT 8765 BLOCO AZUL"),
+    ("RUA DAS FLORES 7456 LOJA 83 E 84", "RUA DAS FLORES, 7456", "LOJA 83 E 84"),
+])
+def test_sobras_de_complemento(rua, limpa, compl):
+    assert intimacoes._clean_street(rua)[:2] == (limpa, compl)
+
+
+@pytest.mark.parametrize("bloco", [
+    "BLOCO SOL NASCENTE", "BL DA FRENTE", "BLOCO TORRE 2", "BL SALA 2", "BL NORTE/SUL",
+])
+def test_nome_de_bloco_que_nao_fecha_o_trecho_nao_e_cortado(bloco):
+    rua, compl, _ = intimacoes._clean_street(f"RUA DAS FLORES 8234 APTO 73 {bloco}")
+    assert compl.startswith("APTO 73")
+    # "SALA 2" é complemento numerado e sai como antes; o resto fica inteiro
+    esperado = "BL" if bloco == "BL SALA 2" else bloco
+    assert rua == f"RUA DAS FLORES, 8234 {esperado}"
+
+
+@pytest.mark.parametrize("rua, limpa, compl", [
+    ("RUA DAS FLORES 46 APTO 9 BL A-2", "RUA DAS FLORES, 46 BL A-2", "APTO 9"),          # nome de bloco com traço
+    ("RUA DAS FLORES, ATE 997, 46", "RUA DAS FLORES, 46", "ATE 997"),                    # sem vírgula dobrada
+])
+def test_limpeza_nao_deixa_pedacos(rua, limpa, compl):
+    assert intimacoes._clean_street(rua)[:2] == (limpa, compl)
 
 
 def test_via_interna_busca_pela_via_de_acesso():

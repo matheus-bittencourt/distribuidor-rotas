@@ -510,7 +510,7 @@ def extract(filename: str, data: bytes, progress: Progress = lambda _m: None,
             rep.blank_pages = len(found.blank)
             if found.blank:
                 rep.notes.append(_blank_note(found.blank))
-            rep.notes.append("PDF de intimações reconhecido: lidos só nome, endereço e protocolo; CPF/CNPJ e valores foram descartados.")
+            rep.notes.append("PDF de intimações reconhecido: lidos só nome, endereço e código do envelope; CPF/CNPJ e valores foram descartados.")
             if not entries and not found.unread:
                 raise ValueError("Nenhum endereço foi encontrado no arquivo.")
             stops = _to_stops(entries, rep)

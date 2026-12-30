@@ -16,6 +16,8 @@ PDF DE INTIMAÇÕES
 - Intimação que o app não conseguiu ler aparece na revisão como "(não lida, página 12)". Toque em
   "ver no PDF (nova aba)" e escolha: digitar o endereço e "Buscar", colar as coordenadas e "Usar coords",
   "Descartar" ou "Vai separada" (você a entrega à parte; "Desfazer: vai separada" volta atrás).
+- Se o CEP e o endereço não combinam, a entrega vai para a revisão. Corrija o endereço (tire o CEP, se for
+  ele o errado) e "Buscar", cole as coordenadas ou use "Aceitar posição" (o ponto que o mapa achou).
 - Confira a conta. Exemplo: "207 recebidas = 190 nas rotas + 12 fora + 3 não lidas + 2 repetidas".
     recebidas: tudo o que veio nos PDFs de intimações
     nas rotas: entraram no cálculo (antes dele aparece "localizadas")
