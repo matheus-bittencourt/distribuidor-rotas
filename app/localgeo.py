@@ -124,8 +124,25 @@ class LocalGeocoder:
         return s["ctr"][0], s["ctr"][1], "aproximado", "estimada"
 
     def geocode(self, query: str, wide: bool = False, cep: str = "") -> Geo | None:
-        osm = self._osm(query, wide)
         hit = self._ibge(query, cep)
+        geo = self._choose(hit, self._osm(query, wide))
+        if geo and geo.precision != "exato":       # posição exata longe do CEP vale: o CEP é que está errado
+            geo.doubt = self._doubt(geo, hit, cep)
+        return geo
+
+    def _doubt(self, geo: Geo, hit, cep: str) -> str:
+        """O CEP e o endereço se contradizem? Diz o motivo, para a revisão ("" = não, ou não dá para saber)."""
+        if hit and hit.astray is not None:
+            return f"o nº {hit.astray} não existe no trecho deste CEP: confira o endereço"
+        pts = self.ibge._points(self.ibge.by_cep.get(cep, [])) if self.ibge and cep else []
+        away = min((ibge.metres((geo.lat, geo.lon), p[1:]) for p in pts), default=0)
+        if away <= ibge.COMPACT:
+            return ""
+        km = f"{away / 1000:.0f}" if away >= 9950 else f"{away / 1000:.1f}".replace(".", ",")
+        return f"o CEP fica a {km} km da rua achada: confira o endereço"
+
+    @staticmethod
+    def _choose(hit, osm: Geo | None) -> Geo | None:
         if hit is None:
             return osm
         found = Geo(hit.lat, hit.lon, "exato" if hit.kind in ("numero", "lado") else "aproximado", "Porto Alegre",
