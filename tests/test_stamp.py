@@ -15,7 +15,7 @@ from app import main, pageink, stamp
 from test_intimacoes import PAGES
 from test_multi_files import _send, _wait
 from test_pedestrian import INSIDE, OUTSIDE, _job_with
-from test_pageink import _dict, formulario, imagem, stream, xobjects
+from test_pageink import _dict, formulario, imagem, moldura, stream, xobjects
 from test_zone_groups import LESTE, NORTE, _solve
 
 client = TestClient(main.app)
@@ -563,7 +563,7 @@ def test_espacamento_nao_perde_o_rotulo_nem_cria_tinta_falsa(caso, forma):
     slot = stamp.find_slot(p)
     assert slot is not None
     area = (slot.end, slot.y - 9, slot.start, slot.y + 3)
-    assert not any(stamp._overlaps(w.box, area) for w in stamp._read(p)[1])
+    assert not any(pageink._overlap(w.box, area) for w in stamp._read(p)[1])
 
 
 def test_caixa_de_cada_palavra_com_as_larguras_da_fonte():
@@ -613,7 +613,7 @@ def test_fonte_lida_uma_vez_e_desenhos_so_quando_precisa(monkeypatch):
     lidas, desenhos = [], []
     ler, caixas = Font.from_font_resource, pageink.boxes
     monkeypatch.setattr(Font, "from_font_resource", lambda f: lidas.append(1) or ler(f))
-    monkeypatch.setattr(pageink, "boxes", lambda p: desenhos.append(1) or caixas(p))
+    monkeypatch.setattr(pageink, "boxes", lambda *a: desenhos.append(1) or caixas(*a))
     muitas = b"BT /F1 9 Tf 1 0 0 1 40 700 Tm (A) Tj ET " * 30
     assert stamp.find_slot(com(muitas)) is not None
     assert len(lidas) <= 2 and len(desenhos) == 1          # a nossa leitura e a do extract_text
@@ -768,3 +768,35 @@ def test_type3_conta_a_largura_da_caixa_alem_do_avanco():
 def test_type3_pequena_e_longe_nao_impede():
     fonte = _type3(SEM_D1, (0, 0, 8, 10))
     assert stamp.find_slot(_pagina_com_rotulo(_solto(100, 600, 1, b"(0000) Tj"), fonte=fonte)) is not None
+
+
+# ---------------------------------------------------------------- moldura do modelo real: imagem grande e transparente
+MOLDURA = b"q 510 0 0 234 42 337 cm /Im0 Do Q"            # cobre o bloco do destinatário e o lugar do número
+
+
+def test_moldura_transparente_em_volta_do_bloco_nao_impede():
+    # 120 x 60: com pontos maiores, a folga da borda de baixo encostaria no lugar do número
+    borda = [(x, y) for x in range(120) for y in range(60) if x in (0, 119) or y in (0, 59)]
+    assert stamp.find_slot(com(MOLDURA, Im0=moldura(120, 60, borda))) is not None
+
+
+def test_barras_dentro_da_imagem_transparente_impedem():
+    # pontos visíveis bem no lugar do número (x 303 a 459, y 353 a 365)
+    barras = [(x, y) for x in range(32, 48, 2) for y in range(25, 29)]
+    assert stamp.find_slot(com(MOLDURA, Im0=moldura(visiveis=barras))) is None
+
+
+def test_cada_conteudo_e_interpretado_uma_vez(monkeypatch):
+    lidos = []
+    monkeypatch.setattr(pageink, "ContentStream", lambda *a: lidos.append(1) or ContentStream(*a))
+    monkeypatch.setattr(stamp, "ContentStream", lambda *a: (a[0] is not None and lidos.append(1)) or ContentStream(*a))
+    f = formulario(b"0 0 2 2 re f")
+    assert stamp.find_slot(com(b"/Fm0 Do q 1 0 0 1 9 9 cm /Fm0 Do Q", Fm0=f)) is not None
+    assert len(lidos) == 2                                  # a página e o formulário, desenhado duas vezes
+
+
+def test_texto_ilegivel_na_codificacao_padrao_nao_atrapalha_os_desenhos():
+    # as duas leituras usam os mesmos operadores, com as strings em bytes: nomes e números têm de valer igual
+    texto = b"BT /F1 9 Tf 1 0 0 1 40 700 Tm <FEFFD800> Tj (\\377\\376) Tj ET "
+    assert stamp.find_slot(com(texto + b"/DeviceRGB cs 1 1 1 sc 300 345 200 40 re f")) is not None
+    assert stamp.find_slot(com(texto + b"/DeviceRGB cs 0 0 1 sc 300 345 200 40 re f")) is None

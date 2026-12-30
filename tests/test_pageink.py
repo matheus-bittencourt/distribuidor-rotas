@@ -235,3 +235,150 @@ def test_anotacao_que_nao_da_para_ler_da_none():
     p = _anotada()
     del p["/Annots"][0].get_object()["/Rect"]
     assert pageink.boxes(p) is None
+
+
+# ---------------------------------------------------------------- transparência
+def moldura(w=60, h=30, visiveis=(), mascara=None, extra=None, **kv):
+    """Imagem preta com máscara de transparência: só os pontos (coluna, linha) de `visiveis` aparecem.
+
+    `kv` troca ou acrescenta chaves na máscara; `extra`, na própria imagem.
+    """
+    alfa = bytearray(w * h)
+    for x, y in visiveis:
+        alfa[y * w + x] = 255
+    base = {"Subtype": NameObject("/Image"), "ColorSpace": NameObject("/DeviceGray"), "Width": NumberObject(w),
+            "Height": NumberObject(h), "BitsPerComponent": NumberObject(8)}
+    mask = stream(bytes(alfa) if mascara is None else mascara, **{**base, **kv})
+    return stream(bytes(w * h), **{**base, "SMask": mask, **(extra or {})})
+
+
+BORDA = [(x, y) for x in range(60) for y in range(30) if x in (0, 59) or y in (0, 29)]
+NA_PAGINA = b"q 600 0 0 300 0 100 cm /Im0 Do Q"          # cada ponto da imagem vira 10 x 10
+
+
+def na_area(img, area):
+    found = pageink.boxes(pagina(NA_PAGINA, resources=xobjects(Im0=img)), area)
+    return [b for b in found if b[0] < area[2] and b[2] > area[0] and b[1] < area[3] and b[3] > area[1]]
+
+
+def test_moldura_transparente_so_conta_onde_aparece():
+    assert na_area(moldura(visiveis=BORDA), (200, 200, 400, 220)) == []         # o miolo é transparente
+    assert na_area(moldura(visiveis=BORDA), (200, 100, 400, 105))               # a borda de baixo não é
+    assert na_area(moldura(visiveis=BORDA), (0, 200, 5, 220))
+
+
+def test_ponto_visivel_no_meio_da_moldura_conta_no_lugar_certo():
+    img = moldura(visiveis=[(30, 5)])                    # linha 5 a partir do ALTO: y de 340 a 350
+    assert na_area(img, (295, 335, 315, 355))
+    assert na_area(img, (295, 150, 315, 170)) == []
+
+
+@pytest.mark.parametrize("img", [
+    moldura(mascara=b"\x00" * 10),                                              # máscara menor do que diz
+    moldura(Decode=ArrayObject([NumberObject(1), NumberObject(0)])),            # invertida: 0 é opaco
+    moldura(BitsPerComponent=NumberObject(4)),
+    moldura(ColorSpace=NameObject("/DeviceRGB")),
+    moldura(w=6000, h=6000, mascara=b"\x00"),                                   # grande demais para conferir
+])
+def test_mascara_que_nao_se_sabe_ler_conta_a_imagem_inteira(img):
+    assert na_area(img, (200, 200, 400, 220))
+
+
+@pytest.mark.parametrize("img", [
+    moldura(Matte=ArrayObject([NumberObject(0)])),                              # cor já misturada com o fundo
+    moldura(SMask=imagem()),
+    moldura(DecodeParms=_dict(Predictor=NumberObject(15))),
+    moldura(Filter=NameObject("/DCTDecode")),
+    moldura(extra={"Mask": ArrayObject([NumberObject(0), NumberObject(0)])}),   # leitor antigo usa esta, não a SMask
+    moldura(extra={"Alternates": ArrayObject()}),                               # no papel pode sair outra imagem
+    moldura(extra={"SMaskInData": NumberObject(1)}),
+    moldura(extra={"SMask": NumberObject(3)}),
+    moldura(Width=NumberObject(0)),
+    imagem(),
+])
+def test_o_que_pode_mostrar_ponto_transparente_conta_a_imagem_inteira(img):
+    assert na_area(img, (200, 200, 400, 220))
+
+
+def test_mascara_comprimida_e_decode_normal_valem():
+    comprimida = moldura(visiveis=BORDA)["/SMask"].flate_encode()
+    normal = moldura(visiveis=BORDA, Decode=ArrayObject([NumberObject(0), NumberObject(1)]))
+    for img in (moldura(extra={"SMask": comprimida}), normal):
+        assert na_area(img, (200, 200, 400, 220)) == []
+        assert na_area(img, (200, 100, 400, 105))
+
+
+def test_alfa_quase_zero_ja_conta():
+    alfa = bytearray(60 * 30)
+    alfa[15 * 60 + 30] = 1
+    assert na_area(moldura(mascara=bytes(alfa)), (295, 240, 315, 260))
+
+
+def test_folga_de_um_ponto_da_imagem():
+    img = moldura(visiveis=[(30, 5)])                    # x de 300 a 310, y de 340 a 350; a folga dá mais 10 pt
+    assert na_area(img, (311, 341, 319, 349)) and na_area(img, (301, 351, 309, 359))
+    assert na_area(img, (321, 341, 329, 349)) == [] and na_area(img, (301, 361, 309, 369)) == []
+
+
+def _visto(conteudo, img, x, y, **outros):
+    """Se o que aparece da imagem ocupa o ponto (x, y) da página."""
+    area = (x - 1, y - 1, x + 1, y + 1)
+    found = pageink.boxes(pagina(conteudo, resources=xobjects(Im0=img, **outros)), area)
+    return any(b[0] < area[2] and b[2] > area[0] and b[1] < area[3] and b[3] > area[1] for b in found)
+
+
+# o ponto (50, 5) da imagem de 60 x 30, perto do canto de cima à direita, em cada posição da imagem na página
+@pytest.mark.parametrize("cm, visivel, vazios", [
+    (b"600 0 0 300 0 100", (505, 345), [(95, 345), (505, 155), (95, 155)]),
+    (b"-600 0 0 300 600 100", (95, 345), [(505, 345), (505, 155), (95, 155)]),          # espelhada na horizontal
+    (b"600 0 0 -300 0 400", (505, 155), [(505, 345), (95, 345), (95, 155)]),            # espelhada na vertical
+    (b"-600 0 0 -300 600 400", (95, 155), [(505, 345), (95, 345), (505, 155)]),         # de cabeça para baixo
+    (b"0 600 -300 0 400 100", (155, 605), [(345, 605), (155, 195), (345, 195)]),        # um quarto de volta
+])
+def test_imagem_girada_ou_espelhada(cm, visivel, vazios):
+    img = moldura(visiveis=[(50, 5)])
+    conteudo = b"q " + cm + b" cm /Im0 Do Q"
+    assert _visto(conteudo, img, *visivel)
+    assert not any(_visto(conteudo, img, *v) for v in vazios)
+
+
+def test_imagem_inclinada_nunca_perde_ponto_visivel():
+    img, m = moldura(visiveis=[(50, 5), (3, 20)]), (400.0, 250.0, -130.0, 200.0, 150.0, 60.0)
+    conteudo = b"q 400 250 -130 200 150 60 cm /Im0 Do Q"
+    for coluna, linha in ((50, 5), (3, 20)):
+        assert _visto(conteudo, img, *pageink._apply(m, (coluna + .5) / 60, 1 - (linha + .5) / 30))
+    assert not _visto(conteudo, img, *pageink._apply(m, 0.5, 0.5))
+
+
+def test_imagem_achatada_conta_inteira():
+    assert _visto(b"q 600 0 0 0 0 100 cm /Im0 Do Q", moldura(), 300, 100)
+
+
+def test_imagem_transparente_dentro_de_formulario():
+    f = formulario(NA_PAGINA, matrix=(0.5, 0, 0, 0.5, 100, 50), resources=xobjects(Im0=moldura(visiveis=[(50, 5)])))
+    conteudo = b"q 1 0 0 1 0 200 cm /F0 Do Q"
+    assert _visto(conteudo, imagem(), 100 + 505 / 2, 250 + 345 / 2, F0=f)
+    assert not _visto(conteudo, imagem(), 100 + 95 / 2, 250 + 345 / 2, F0=f)
+
+
+def test_mascara_do_estado_grafico_conta_a_imagem_inteira():
+    res = _dict(XObject=_dict(Im0=moldura()), ExtGState=_dict(
+        G1=_dict(SMask=_dict(S=NameObject("/Luminosity"))), G2=_dict(SMask=NameObject("/None"))))
+    visto = lambda data: pageink.boxes(pagina(data + NA_PAGINA, resources=res), (200, 200, 400, 220))
+    assert visto(b"/G1 gs ")
+    assert visto(b"q /G1 gs Q ") == []
+    assert visto(b"/G1 gs /G2 gs ") == []
+
+
+def test_so_abre_a_mascara_de_imagem_que_toca_a_area(monkeypatch):
+    img, lidas = moldura(), []
+    classe = type(img["/SMask"])
+    ler = classe.get_data
+    monkeypatch.setattr(classe, "get_data", lambda s: lidas.append(s is img["/SMask"]) or ler(s))
+    p = pagina(NA_PAGINA, resources=xobjects(Im0=img))
+    assert pageink.boxes(p, (200, 500, 400, 520)) == [(0, 100, 600, 400)] and not any(lidas)
+    assert pageink.boxes(p, (200, 200, 400, 220)) == [] and any(lidas)
+
+
+def test_sem_area_a_imagem_conta_inteira():
+    assert caixas(NA_PAGINA, resources=xobjects(Im0=moldura())) == [(0, 100, 600, 400)]
