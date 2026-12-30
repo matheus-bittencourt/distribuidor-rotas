@@ -309,3 +309,21 @@ def test_quem_quase_nao_tem_folga_comeca_sem_restante(da_zona, quem_comeca, monk
     r = solve(pts, np.tile(DEPOT, (3, 1)), DEPOT, _matriz, 120, 1.0, 3, stop_service=[da_zona] + [100] * 30,
               allowed=allowed)
     assert _ok(r, allowed) and iniciais == [quem_comeca], iniciais
+
+
+def test_varias_zonas_longe_nao_se_escondem_umas_das_outras(monkeypatch):
+    # três zonas longe (dois entregadores cada), dois livres: cada uma já fora da faixa não puxa a média das outras
+    rng = np.random.default_rng(5)
+    centros = np.array([(-30.16, -51.12), (-29.90, -51.12), (-30.13, -51.05)])
+    starts = np.vstack([np.repeat(centros, 2, axis=0), CASAS[:2]])
+    pts = np.vstack([c + rng.normal(0, 0.03, (30, 2)) for c in centros]
+                    + [rng.uniform([-30.06, -51.23], [-30.01, -51.17], (300, 2))])
+    allowed = np.ones((390, 8), dtype=bool)
+    for z in range(3):
+        allowed[30 * z:30 * z + 30] = np.isin(np.arange(8), [2 * z, 2 * z + 1])
+    run = lambda: solve(pts, starts, DEPOT, _matriz, 120, 1.0, 2, km_tolerance=0.15, allowed=allowed)
+    r = run()
+    monkeypatch.setattr(S, "BAND_WEIGHTS", (0.0, 0.0, 1.0))      # referência: o km fora do objetivo
+    ref = run()
+    km, km_ref = (sum(map(sum, x.leg_meters)) for x in (r, ref))
+    assert _ok(r, allowed) and km <= 1.05 * km_ref, km / km_ref

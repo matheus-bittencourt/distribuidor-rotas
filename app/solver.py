@@ -362,14 +362,14 @@ def _zone_teams(allowed: np.ndarray) -> list[np.ndarray]:
     return [np.flatnonzero(comp == c) for c in np.unique(comp[who.any(0)])]
 
 
-def _heavy_teams(teams: list[np.ndarray], zone_time: np.ndarray, level) -> list[np.ndarray]:
-    """Grupos de zona cujo tempo, só com a zona, passa do nível a que os outros chegariam com todo o restante
-    (`level(quem)`). Tira o mais pesado, recalcula o nível e repete."""
-    left, others, heavy = list(teams), np.arange(len(zone_time)), []
+def _heavy_teams(teams: list[np.ndarray], load: np.ndarray, level, among=None) -> list[np.ndarray]:
+    """Grupos de zona cuja carga, só com a zona (`load`), passa do nível dos demais (`level(quem)`). Tira o mais
+    pesado dos de `among` (padrão: todos), recalcula o nível sem ele e repete, para um não esconder o outro."""
+    left, others, heavy = list(teams), np.arange(len(load)) if among is None else among, []
     while left:
-        i = max(range(len(left)), key=lambda j: zone_time[left[j]].mean())
+        i = max(range(len(left)), key=lambda j: load[left[j]].mean())
         rest_of = np.setdiff1d(others, left[i])
-        if not rest_of.size or zone_time[left[i]].mean() <= level(rest_of):
+        if not rest_of.size or load[left[i]].mean() <= level(rest_of):
             break
         others = rest_of
         heavy.append(left.pop(i))
@@ -381,10 +381,9 @@ def _far_teams(teams: list[np.ndarray], others: np.ndarray, zone_km: np.ndarray,
     """Marca quem é de zona que, só com as suas paradas (`zone_km`), já passa da faixa em torno do km médio que
     os demais teriam com o restante repartido (`km`)."""
     far = np.zeros(len(km), dtype=bool)
-    for team in teams:
-        rest_of = np.setdiff1d(others, team)
-        if np.isin(team, others).all() and rest_of.size:
-            far[team] = zone_km[team].mean() > (1 + band) * km[rest_of].mean()
+    inside = [team for team in teams if np.isin(team, others).all()]
+    for team in _heavy_teams(inside, zone_km, lambda who: (1 + band) * km[who].mean(), others):
+        far[team] = True
     return far
 
 
