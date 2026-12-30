@@ -374,7 +374,7 @@ async function restore(id) {
 // Tudo o que este navegador guardou sobre a lista: ao apagar, ao trocar de arquivo e quando ela já não existe.
 function clearSession() {
   try { sessionStorage.removeItem(JOB_KEY); sessionStorage.removeItem(PRESET_KEY); } catch {}
-  clearSent(); clearWho(); kmForget(); clearPrinted(); clearCalc();
+  clearSent(); clearWho(); kmForget(); clearPrinted(); clearCalc(); clearAbsent();
 }
 
 // Mesmo comportamento das outras confirmações (twoStep): sem prazo; desarma ao sair do botão ou com Esc.
@@ -523,7 +523,8 @@ function renderIngest(j) {
   state.ingestSeq = (state.ingestSeq || 0) + 1;
   if (state.seedList) {      // só na abertura da lista: depois disso, o campo é do operador
     state.seedList = false;
-    zonesReady.then(() => { if (!$("drivers").value.trim() && !zonesAlone()) generateList(); });
+    // com zonas marcadas e sem exigir entregador, o campo fica vazio: cada zona pode virar uma rota
+    zonesReady.then(() => { if (!$("drivers").value.trim() && !(zActive().length && !Z.require)) generateList(); });
   }
   updatePlan();
 }
@@ -782,7 +783,8 @@ function initPresets() {
 
 function updatePlan() {
   crewRender();
-  const d = parseDrivers(), home = d.filter((x) => x.start.address || x.start.lat != null).length;
+  if (typeof Z !== "undefined" && state.cfg) zRenderToday();
+  const all = parseDrivers(), d = presentDrivers(), gone = all.length - d.length, home = d.filter((x) => x.start.address || x.start.lat != null).length;
   const by = $("balance-by").value, b = parseFloat($("balance").value), z = parseFloat($("zone").value);
   $("balance-out").textContent = pct(b); $("zone-out").textContent = pct(z);
   $("balance").setAttribute("aria-valuetext", pct(b)); $("zone").setAttribute("aria-valuetext", pct(z));
@@ -800,15 +802,16 @@ function updatePlan() {
   const how = preset ? preset.label : `igualar ${BY_LABEL[by]} · ${pct(b)} · zonas ${pct(z)}${kt !== null ? ` · km ±${Math.round(kt * 100)}%` : ""}`;
   $("adv-summary").textContent = `${how} · folga ${tol} min${state.fromPrefs && !seasoned() ? " · da última vez" : ""}`;
   const tel = d.filter((x) => x.phone).length;
-  $("drivers-count").textContent = d.length ? `${d.length} entregador${d.length > 1 ? "es" : ""}${home ? ` · ${home} ${home > 1 ? "saem" : "sai"} de casa` : ""}${tel ? ` · ${tel} com WhatsApp` : ""}${$("ped-on").checked && state.cfg.pedestrian ? " · mais 1 a pé no Centro" : ""}` : "";
+  $("drivers-count").textContent = all.length ? `${d.length} entregador${d.length === 1 ? "" : "es"}${gone ? ` · ${gone} ausente${gone > 1 ? "s" : ""}` : ""}${home ? ` · ${home} ${home > 1 ? "saem" : "sai"} de casa` : ""}${tel ? ` · ${tel} com WhatsApp` : ""}${$("ped-on").checked && state.cfg.pedestrian ? " · mais 1 a pé no Centro" : ""}` : "";
   const stops = state.okCount ? `${state.okCount} entregas` : "entregas";
   const idle = state.okCount && d.length > state.okCount ? d.length - state.okCount : 0;
   $("plan").textContent = !state.okCount ? "Nenhuma entrega localizada ainda: resolva os endereços para revisar."
-    : !d.length ? (zonesAlone() ? `${stops} divididas pelas zonas, sem entregadores definidos: cada zona vira uma rota.` : "Informe pelo menos um entregador.")
+    : !d.length ? (!zonesAlone() ? noCourierText() : all.length ? `${stops} sem ninguém presente: cada zona sem entregador vira uma rota própria.`
+      : `${stops} divididas pelas zonas, sem entregadores definidos: cada zona vira uma rota.`)
     : `${stops} para ${d.length} entregador${d.length > 1 ? "es" : ""} · ${preset ? preset.label.toLowerCase() : `igualando ${BY_LABEL[by]} (${pct(b)})`} · ${tol} min de folga por entrega.`
       + (idle ? ` Mais entregadores que entregas: ${idle} ficaria${idle > 1 ? "m" : ""} sem rota.` : "");
   $("plan").classList.toggle("warn", !!idle);
-  if (typeof Z !== "undefined" && Z.list.length && state.okCount && !Z.use) $("plan").textContent += " Sem as zonas salvas.";
+  if (typeof Z !== "undefined" && Z.list.length && state.okCount && !zActive().length) $("plan").textContent += " Nenhuma zona marcada para hoje.";
   // sem as zonas, o cadastro ou as zonas de risco não dá para comparar: a tela diz isso, e não que está desatualizado
   const unchecked = Z.failed || C.failed || R.failed;
   if (!$("s3").hidden && (unchecked || isStale())) {
@@ -825,8 +828,9 @@ function updatePlan() {
   if (typeof zSplitSoon === "function") zSplitSoon();
   if (!$("solve").classList.contains("armed")) $("solve").textContent = state.result ? "Recalcular rotas" : "Calcular rotas";
 }
-// Dá para calcular sem nenhum entregador quando há zonas desenhadas e eles não são exigidos.
-const zonesAlone = () => typeof Z !== "undefined" && Z.use && Z.list.length > 0 && !Z.require;
+// Dá para calcular sem nenhum presente quando há zona marcada sem ninguém definido e entregador não é exigido.
+const zonesAlone = () => typeof Z !== "undefined" && !Z.require && zActive().some((z) => !z.labels.length);
+const noCourierText = () => (parseDrivers().length ? "Marque ao menos um entregador presente." : "Informe pelo menos um entregador.");
 function addMe() {
   if (!navigator.geolocation) return setStatus("s2status", "Este navegador não oferece localização.", "err");
   navigator.geolocation.getCurrentPosition((p) => {
@@ -875,11 +879,11 @@ function solveClick() {
 // O que o cálculo leva ao servidor. O telefone fica só no navegador: vão nome e partida.
 function solveBody() {
   return {
-    depot: { address: $("depot").value.trim() }, drivers: parseDrivers().map(({ label, start }) => ({ label, start })), balance: parseFloat($("balance").value),
+    depot: { address: $("depot").value.trim() }, drivers: presentDrivers().map(({ label, start }) => ({ label, start })), balance: parseFloat($("balance").value),
     balance_by: $("balance-by").value, zone_weight: parseFloat($("zone").value),
     tolerance_seconds: toleranceMin() * 60, km_tolerance: kmTolerance(), traffic: parseFloat($("traffic").value) || 1,
     pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: zStartPayload(Z.centro), name: Z.centro.name.trim() },
-    zones: zonesPayload(), require_drivers: Z.use && Z.require, parity: Z.use && Z.parity, side_rules: Z.rules,
+    zones: zonesPayload(), require_drivers: zActive().length > 0 && Z.require, parity: zActive().length > 0 && Z.parity, side_rules: Z.rules,
   };
 }
 
@@ -908,11 +912,14 @@ function isStale() {
 }
 
 async function solve() {
-  if (!parseDrivers().length && !zonesAlone()) return setStatus("s2status", "Informe pelo menos um entregador.", "err");
+  if (!presentDrivers().length && !zonesAlone()) return setStatus("s2status", noCourierText(), "err");
   savePrefs(); setStep(2);
   const btn = $("solve"); btn.dataset.busy = "1"; btn.disabled = true; show("s3", false);
   document.body.classList.remove("has-result"); placeGuide();
-  const t0 = Date.now(), budget = (state.cfg.solver_seconds || 30) + 15 + 10 * zonesPayload().length;
+  const t0 = Date.now();
+  // só as rotas a pé e as zonas sem ninguém têm cálculo à parte: o resto é resolvido junto
+  const apart = zonesPayload().filter((z) => !z.absent && (z.profile === "pe" || !z.drivers.length)).length;
+  const budget = (state.cfg.solver_seconds || 30) + 15 + 10 * apart;
   // O contador muda a cada segundo na tela; o leitor de tela ouve só o início e o fim.
   ["s2status", "empty-busy"].forEach((id) => $(id).setAttribute("aria-live", "off"));
   announce(`Calculando as rotas. Costuma levar até ${budget} segundos.`);

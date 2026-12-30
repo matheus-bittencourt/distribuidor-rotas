@@ -172,9 +172,10 @@
       <button id="me" class="ghost">Adicionar entregador na minha localização</button>
       <span id="drivers-count" class="hint"></span>
     </div>
-    <div id="home-pick" class="home-pick" role="group" aria-label="De onde cada entregador sai" hidden>
+    <div id="home-pick" class="home-pick" role="group" aria-label="Quem veio hoje e de onde sai" hidden>
       <div class="home-head">
-        <h3 class="sub">Saída de hoje</h3>
+        <h3 class="sub">Quem veio hoje</h3>
+        <button id="crew-present" class="ghost" type="button">Todos presentes</button>
         <button id="home-all" class="ghost" type="button">Todos de casa</button>
         <button id="home-none" class="ghost" type="button">Todos do ponto</button>
       </div>
@@ -199,16 +200,19 @@
       </div>
     </details>
 
-    <fieldset class="presets" id="z-use" hidden>
-      <legend>Zonas salvas</legend>
-      <label class="preset"><input type="radio" name="z-use" value="1"> <span><strong>Usar as zonas salvas</strong><span class="muted">Cada zona fica com os entregadores dela; o resto é dividido entre os outros.</span></span></label>
-      <label class="preset"><input type="radio" name="z-use" value="0"> <span><strong>Sem zonas</strong><span class="muted">Ignora as zonas desenhadas; o entregador a pé no Centro, se marcado, continua. Vale até você trocar.</span></span></label>
-    </fieldset>
+    <div id="z-today" class="home-pick" role="group" aria-labelledby="z-today-title" hidden>
+      <div class="home-head">
+        <h3 class="sub" id="z-today-title">Zonas de hoje</h3>
+        <button id="z-all" class="ghost" type="button">Todas</button>
+        <button id="z-none" class="ghost" type="button">Nenhuma</button>
+      </div>
+      <ul id="z-today-list" class="out-list"></ul>
+    </div>
 
     <details class="adv" id="zones-box">
       <summary><span>Zonas por entregador</span><span id="zones-summary" class="muted"></span><svg class="i chev"><use href="#i-chevron"/></svg></summary>
       <div class="zones-body">
-        <p class="hint">Opcional. Desenhe no mapa uma área de qualquer formato (marque os cantos, quantos precisar) e escolha quem atende nela: as entregas dentro dela vão só para esses entregadores (com mais de um, eles dividem a zona entre si). As entregas fora de qualquer zona vão para os entregadores que ficaram sem zona. A zona a pé do Centro continua valendo primeiro.</p>
+        <p class="hint">Opcional. Desenhe no mapa uma área de qualquer formato (marque os cantos, quantos precisar) e escolha quem atende nela: as entregas dentro dela vão só para esses entregadores (com mais de um, eles dividem a zona entre si). O restante (entregas fora das zonas, de zona desmarcada em "Zonas de hoje" ou em que ninguém veio) é dividido entre todas as motos presentes, com ou sem zona: quem tem folga pega mais. A zona a pé do Centro continua valendo primeiro.</p>
         <label class="check"><input type="checkbox" id="z-require"> Exigir entregador em todas as zonas</label>
         <p class="hint">Desmarcado, cada zona sem entregador vira uma rota própria, para você decidir depois quem leva.</p>
         <label class="check"><input type="checkbox" id="z-parity"> Separar lados par e ímpar nas divisas</label>
