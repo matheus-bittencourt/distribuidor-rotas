@@ -354,13 +354,14 @@ async function restore(id) {
     state.job = id; show("wipe"); setHasJob(true);
     if (j.state === "mapear") return renderMapping(j.mapping);
     if (j.state === "lendo" || j.state === "geocodificando") return pollIngest();
-    if (j.state === "erro") { setStatus("s1status", j.error, "err"); return; }
+    // cálculo guardado desta lista: ela foi lida, e o erro é do cálculo (sem ele, é da leitura)
+    if (j.state === "erro" && loadCalc()?.job !== id) { setStatus("s1status", j.error, "err"); return; }
     renderIngest(j);
-    if (j.state === "calculando") {
-      // a lista já voltou: cálculo que falha aparece onde sempre aparece, e não como falha ao recuperar
-      try { return await awaitResult(); }
-      catch (e) { if (!e.calculation) throw e; setStatus("s2status", e.message, "err"); announce(e.message); return; }
-    }
+    // a lista já voltou: cálculo que falhou aparece onde sempre aparece, e não como falha ao recuperar
+    try {
+      if (j.state === "erro") throw calculationError(j.error);
+      if (j.state === "calculando") return await awaitResult();
+    } catch (e) { if (!e.calculation) throw e; setStatus("s2status", e.message, "err"); announce(e.message); return; }
     if (j.state === "pronto") renderResult(await fetchResult());
   } catch (e) {
     if (e.status === 404) { clearSession(); state.job = null; setHasJob(false); show("wipe", false); return; }
@@ -835,11 +836,12 @@ function addMe() {
   }, () => setStatus("s2status", "Não consegui obter a localização. Verifique a permissão do navegador.", "err"));
 }
 
+const calculationError = (msg) => Object.assign(new Error(msg), { calculation: true });
 async function awaitResult() {
   for (;;) {
     await sleep(1500);
     const j = await api(`/api/jobs/${state.job}`);
-    if (j.state === "erro") throw Object.assign(new Error(j.error), { calculation: true });
+    if (j.state === "erro") throw calculationError(j.error);
     if (j.state === "pronto") break;
   }
   renderResult(await fetchResult());
@@ -972,8 +974,10 @@ function whoForm(d) {
     const [first, ...rest] = input.value.split(";").map((s) => s.trim());
     const name = first.split(/\s+/).join(" "), phone = rest.find((p) => phoneOf(p)) || "";   // o nome como o servidor grava
     let now;
+    const round = state.round;
     try { now = await post(`/api/jobs/${state.job}/quem`, { driver: d.index, name }); }
     catch (x) { err.textContent = x.message; err.hidden = false; return; }
+    if (state.round !== round) return;   // a lista ou o cálculo já é outro
     if (d.assignable) {
       const who = loadWho();
       if (name) who[routeName(d)] = { name }; else delete who[routeName(d)];
@@ -986,15 +990,20 @@ function whoForm(d) {
       else if (phone || crewKey(name) === crewKey(d.courier)) delete typed[name];   // apagado de propósito, ou o da lista
       savePhones(typed);
     }
-    const r = await fetchResult(), drafts = whoDrafts(d.route);
-    renderResult(r, { keepScroll: true });
-    restoreDrafts(drafts);
-    const keep = state.sent.map((x) => ({ ...x }));
+    let r = null;
+    try { r = await fetchResult(); } catch {}
+    if (state.round !== round) return;
+    if (r) {
+      const drafts = whoDrafts(d.route);
+      renderResult(r, { keepScroll: true });
+      restoreDrafts(drafts);
+    }
     // outra pessoa na rota: quem entrou não recebeu nada, então a rota dela volta para a fila de envio
     const swapped = crewKey(now.courier) !== crewKey(d.courier), at = state.result.drivers.findIndex((x) => x.index === d.index);
-    const undone = swapped && !!(keep[at]?.rota || keep[at]?.links);
-    if (undone) keep[at] = { rota: false, links: false };
-    state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
+    const undone = swapped && !!(state.sent[at]?.rota || state.sent[at]?.links);
+    if (undone) state.sent[at] = { rota: false, links: false };
+    saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
+    if (!r) return tellUnread();
     const unsent = undone ? `A marca de envio da rota ${now.route} foi desfeita${now.courier ? `: envie para ${now.courier}` : ""}.` : "";
     if (unsent) $("sent-last").textContent = unsent;
     const cover = swapped && state.result.has_pages    // sem PDF não há capa nem envelope
@@ -1098,7 +1107,7 @@ function clearSent() { try { sessionStorage.removeItem(SENT_KEY); } catch {} }
 const PRINTED_KEY = "distribuidor.impressas.v1";
 function savePrinted() { saveMark(PRINTED_KEY, { printed: state.printed, reprint: state.reprint }); }
 function loadPrinted(r, mark) {
-  const list = (v) => (Array.isArray(v) ? v : []);
+  const codes = r.drivers.map((d) => d.route), list = (v) => (Array.isArray(v) ? v.filter((c) => codes.includes(c)) : []);
   const changed = r.drivers.filter((d) => changedSince(mark, d)).map((d) => d.route), printed = list(mark?.printed);
   return { printed: printed.filter((c) => !changed.includes(c)),
     reprint: [...new Set([...list(mark?.reprint), ...printed.filter((c) => changed.includes(c))])] };
@@ -1139,6 +1148,7 @@ async function markPdf(query) {
   try { paged = routesWithPages(list, await pagedStops(job)); } catch { codes.forEach((c) => tentative.delete(c)); return; }
   if (state.round !== round || !state.result) return;
   const none = codes.filter((c) => !paged.includes(c) && tentative.delete(c));   // sem página: não saiu papel dela
+  codes.forEach((c) => tentative.delete(c));   // respondido o clique, nenhuma rota dele fica em dúvida
   state.printed = state.printed.filter((c) => !none.includes(c));
   state.reprint = state.reprint.filter((c) => !none.includes(c));
   // rota que mudou depois do clique: o papel é o antigo, e o redesenho já a pôs em "imprimir de novo"
@@ -1541,15 +1551,19 @@ async function startMove(s, sel) {
   const dlg = $("move-dialog"); dlg._move = { pv, marked, from, dest };
   dlg.showModal(); $("move-go").focus();
 }
+function tellUnread() {
+  const msg = "A mudança foi aplicada, mas não consegui ler o resultado: recarregue a página.";
+  $("sent-last").textContent = msg; announce(msg);
+}
 async function commitMove({ pv, marked, from, dest }) {
+  const round = state.round;   // lista apagada ou outro cálculo no meio: a resposta atrasada não mexe em nada
   try { await post(`/api/jobs/${state.job}/move`, { stop: pv.stop, to: pv.to, preview: false }); }
-  catch (e) { $("sent-last").textContent = e.message; announce(e.message); return; }
-  let r;
-  try { r = await fetchResult(); }
-  catch {
-    const msg = "A mudança foi aplicada, mas não consegui ler o resultado: recarregue a página.";
-    $("sent-last").textContent = msg; announce(msg); return;
-  }
+  catch (e) { if (state.round === round) { $("sent-last").textContent = e.message; announce(e.message); } return; }
+  if (state.round !== round) return;
+  let r = null;
+  try { r = await fetchResult(); } catch {}
+  if (state.round !== round) return;
+  if (!r) return tellUnread();
   const drafts = whoDrafts();
   renderResult(r, { keepScroll: true });   // as duas rotas mudaram: o redesenho ajusta as marcas delas
   restoreDrafts(drafts);
