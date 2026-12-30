@@ -5,7 +5,7 @@
 const ZONES_KEY = "distribuidor.zonas.v1";
 const ZCOLORS = ["#0f766e", "#b45309", "#1d4ed8", "#be185d", "#4d7c0f", "#7e22ce", "#b91c1c", "#0e7490"];
 const zcolor = (i) => ZCOLORS[i % ZCOLORS.length];
-const Z = { list: [], centro: { start: "", start_lat: null, start_lon: null }, require: false, parity: false, use: true, rules: [], stops: [], map: null, layers: [], stopLayer: null, builtin: null, pts: [], job: null, draft: null, edit: null, editMarkers: [] };
+const Z = { list: [], centro: { start: "", start_lat: null, start_lon: null, name: "" }, require: false, parity: false, use: true, rules: [], stops: [], map: null, layers: [], stopLayer: null, builtin: null, pts: [], job: null, draft: null, edit: null, editMarkers: [] };
 
 let zonesLoaded;
 const zonesReady = new Promise((ok) => (zonesLoaded = ok));      // as zonas salvas já chegaram
@@ -16,17 +16,19 @@ const zClean = (v) => (Array.isArray(v) ? v : []).filter((z) => z && Array.isArr
 const zStartOf = (o) => ({ start: String(o?.start || ""), start_lat: o?.start_lat ?? null, start_lon: o?.start_lon ?? null });
 async function zLoad() {
   let fromServer = null;
-  try { const saved = await api("/api/zonas"); fromServer = zClean(saved.zones); Z.centro = zStartOf(saved.centro); Z.require = !!saved.require; Z.parity = !!saved.parity; Z.use = saved.use !== false; Z.rules = saved.rules || []; } catch { /* servidor sem o arquivo: usa a reserva do navegador */ }
+  try { const saved = await api("/api/zonas"); fromServer = zClean(saved.zones); Z.centro = { ...zStartOf(saved.centro), name: String(saved.centro?.name || "") }; Z.require = !!saved.require; Z.parity = !!saved.parity; Z.use = saved.use !== false; Z.rules = saved.rules || []; } catch { /* servidor sem o arquivo: usa a reserva do navegador */ }
   let local = [];
   try { local = zClean(JSON.parse(localStorage.getItem(ZONES_KEY))); } catch {}
   if (fromServer && fromServer.length) Z.list = fromServer;
   else if (local.length) { Z.list = local; zSave(); }          // zonas da versão anterior (só no navegador): passam para o arquivo
+  return fromServer !== null;
 }
 let zTimer = null;
 function zSave() {
   try { localStorage.setItem(ZONES_KEY, JSON.stringify(Z.list)); } catch {}
   clearTimeout(zTimer);
   zSidesSoon();
+  updatePlan();   // o aviso de cálculo desatualizado aparece e some na hora
   zTimer = setTimeout(async () => {
     const note = $("z-save");
     try { await api("/api/zonas", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ zones: Z.list, centro: Z.centro, require: Z.require, parity: Z.parity, use: Z.use, rules: Z.rules }) }); note.textContent = "Zonas salvas no arquivo data/zonas.json."; note.classList.remove("warnline"); }
@@ -391,12 +393,15 @@ function zonesPayload() {
 }
 
 async function zonesInit(oldCentro) {
-  await zLoad();
+  const fromServer = await zLoad();
+  Z.ready = fromServer; Z.failed = !fromServer;   // com a reserva do navegador os ajustes vêm incompletos: não dá para comparar
   zonesLoaded();
   if (oldCentro && !Z.centro.start) { Z.centro.start = oldCentro; zSave(); }      // saída do Centro guardada pela versão anterior
   $("z-require").checked = Z.require;
   $("z-require").addEventListener("change", () => { Z.require = $("z-require").checked; zSave(); zRenderList(); });
   zRenderCentro();
+  $("ped-name").value = Z.centro.name;
+  $("ped-name").addEventListener("input", () => { Z.centro.name = $("ped-name").value; zSave(); });
   document.querySelectorAll('input[name="z-use"]').forEach((r) => r.addEventListener("change", () => {
     Z.use = r.value === "1"; zSave(); zRenderList();
     announce(Z.use ? "A divisão vai usar as zonas salvas" : "A divisão vai ser feita sem as zonas");

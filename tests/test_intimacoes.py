@@ -149,14 +149,16 @@ def test_pdf_de_cada_entregador_tem_as_paginas_das_entregas_dele(monkeypatch):
         return [int(p.mediabox.width) - 100 for p in PdfReader(io.BytesIO(r.content)).pages]
 
     code_pages = {"AB000000000001BR": [0, 1], "AB000000000002BR": [2, 3], "AB000000000003BR": [4, 5]}
-    every = []
+    every, packs = [], []
     for d in res["drivers"]:
         expected = [p for s in d["stops"] for x in s["deliveries"] for p in code_pages[x["code"]]]
         every += expected
         if expected:
+            expected = [495, 495, *expected]      # a capa e o verso dela (595 de largura) antes de cada rota
+            packs += expected
             assert widths(f"/api/jobs/{jid}/paginas.pdf?driver={d['index']}") == expected   # na ordem da rota
     assert sorted(every) == list(range(6))
-    assert widths(f"/api/jobs/{jid}/paginas.pdf") == every                                 # todos, rota após rota
+    assert widths(f"/api/jobs/{jid}/paginas.pdf") == packs                                 # todos, rota após rota
 
     # lista que não veio de PDF de intimações: sem o botão e sem o PDF
     csv = "ENDEREÇO;NOME;COD_RASTREIO\nRua dos Andradas, 100;Ana;B1\n".encode()

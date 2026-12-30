@@ -155,6 +155,9 @@
     <div class="field" id="ped-field">
       <label class="check"><input type="checkbox" id="ped-on" checked> Um entregador a pé no Centro</label>
       <span class="hint">As entregas da zona do Centro Histórico vão todas para ele, a pé.</span>
+      <label class="field sub">Nome (opcional)
+        <input id="ped-name" type="text" maxlength="60" autocomplete="off">
+      </label>
       <details class="why"><summary>Como funciona</summary><p class="hint">O contorno da zona aparece no mapa depois de calcular. Ele sai do ponto escolhido, faz a rota de pedestre e termina na última entrega (a volta é por conta dele, de ônibus). Soma aos entregadores abaixo e fica fora do equilíbrio de carga. As demais rotas são de moto e chegam no ponto de chegada.</p></details>
       <div id="ped-pick"></div>
     </div>

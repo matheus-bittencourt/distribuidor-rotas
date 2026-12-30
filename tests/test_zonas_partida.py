@@ -96,7 +96,8 @@ def test_zonas_salvas_antigas_abrem_e_campos_novos_voltam():
     got = client.get("/api/zonas").json()
     assert got["zones"][0]["start_lat"] is None and got["require"] is False and got["centro"]["start"] == ""
     got["zones"][0].update(start="Rua A, 1", start_lat=-30.01, start_lon=-50.95)
-    got["require"], got["centro"] = True, {"start": "Praça B", "start_lat": -30.03, "start_lon": -51.23}
+    assert got["centro"]["name"] == ""      # arquivo de antes do nome do entregador a pé
+    got["require"], got["centro"] = True, {"start": "Praça B", "start_lat": -30.03, "start_lon": -51.23, "name": "Duda"}
     assert client.put("/api/zonas", json=got).status_code == 200
     assert client.get("/api/zonas").json() == got
 
@@ -114,14 +115,14 @@ def test_quem_leva_da_nome_a_rota_e_sobrevive_a_mover():
     jid = _job_with(OUTSIDE)
     res = _solve(jid, [{"name": "Leste", "polygon": LESTE}])
     r = client.post(f"/api/jobs/{jid}/quem", json={"driver": 3, "name": "  Duda  Lima "}).json()
-    assert (r["label"], r["route_name"], r["unassigned"], r["group"], r["stamp"]) == ("Duda Lima", "Leste", False, "Leste", "Leste")
+    assert (r["label"], r["route_name"], r["unassigned"], r["group"], r["route"]) == ("Duda Lima", "Leste", False, "Leste", "D")
     src = next(d for d in res["drivers"][:3] if d["stops"])
     assert client.post(f"/api/jobs/{jid}/move", json={"stop": src["stops"][0]["id"], "to": 3, "preview": False}).status_code == 200
     after = client.get(f"/api/jobs/{jid}/result").json()["drivers"][3]
     assert (after["label"], after["route_name"], after["unassigned"], after["assignable"]) == ("Duda Lima", "Leste", False, True)
     back = client.post(f"/api/jobs/{jid}/quem", json={"driver": 3, "name": ""}).json()
     assert (back["label"], back["unassigned"]) == ("Leste", True)
-    assert client.post(f"/api/jobs/{jid}/quem", json={"driver": 0, "name": "X"}).status_code == 400
+    assert client.post(f"/api/jobs/{jid}/quem", json={"driver": 0, "name": "X"}).status_code == 200
     assert client.post(f"/api/jobs/{jid}/quem", json={"driver": 99, "name": "X"}).status_code == 404
 
 

@@ -138,7 +138,7 @@ def test_intimacao_que_ja_estava_na_planilha_junta_as_paginas(monkeypatch):
     notes = job.report.notes
     assert any(n.startswith("int.pdf: 1 intimação já estava") for n in notes) and not any("ignoradas" in n for n in notes)
     _solve(jid, [], drivers=[{"label": "Ana"}])
-    assert _larguras(jid) == [100, 101, 102, 103, 104, 105] and _tally(jid)["routes"] == 3
+    assert _larguras(jid) == [100, 101, 102, 103, 104, 105, 595, 595] and _tally(jid)["routes"] == 3      # 595: a capa
 
 
 def test_todos_os_codigos_ja_estavam_na_planilha(monkeypatch):
@@ -147,7 +147,7 @@ def test_todos_os_codigos_ja_estavam_na_planilha(monkeypatch):
     assert (t["received"], t["routes"], t["repeated"]) == (3, 3, 0) and len(jobs.get(jid).stops) == 3
     assert _arquivos(jid) == {"l.csv": (3, 0, 0), "int.pdf": (0, 3, 0)}
     _solve(jid, [], drivers=[{"label": "Ana"}])
-    assert _larguras(jid) == [100, 101, 102, 103, 104, 105]
+    assert _larguras(jid) == [100, 101, 102, 103, 104, 105, 595, 595]
 
 
 def test_pdf_antes_da_planilha_continua_com_a_linha_repetida(monkeypatch):
@@ -378,7 +378,7 @@ def _textos_de_fora(jid):
 def test_nao_lidas_sozinhas_saem_com_folha_separadora(monkeypatch):
     jid = _enviar(monkeypatch, SEGUNDA_ALTERADA)
     textos = _textos_de_fora(jid)
-    assert "NÃO LIDAS (1)" in textos[0] and len(textos) == 3      # a folha e as duas páginas da intimação
+    assert "NÃO LIDAS (1)" in textos[0] and len(textos) == 4      # a folha, o verso e as duas páginas da intimação
 
 
 def test_descartadas_sozinhas_continuam_sem_folha_separadora(monkeypatch):
@@ -529,7 +529,7 @@ def _recalcula_depois_da_primeira_leitura(jid):
     ("GET", "export.csv", None, 200),
     ("GET", "result", None, 200),
     ("POST", "km", {}, 200),
-    ("POST", "quem", {"driver": 0, "name": "Ana"}, 400),      # a rota já tem entregador na lista
+    ("POST", "quem", {"driver": 0, "name": "Ana"}, 200),
     ("POST", "move", {"stop": 0, "to": 1}, 409),
 ])
 def test_recalculo_no_meio_do_pedido_nao_da_erro_interno(monkeypatch, tmp_path, metodo, rota, corpo, esperado):

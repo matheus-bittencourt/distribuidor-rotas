@@ -25,9 +25,27 @@ PDF DE INTIMAÇÕES
     repetidas: código de rastreio que já tinha entrado
 - O PDF das intimações das rotas fica travado enquanto houver não lida sem resolver (endereço, "Descartar"
   ou "Vai separada"), ou se a lista mudou depois do cálculo: recalcule ou desfaça a mudança.
-- "Intimações fora das rotas (PDF, nova aba)" nunca trava. As não lidas pendentes saem no grupo "NÃO LIDAS".
+- "Intimações fora das rotas (PDF, nova aba)" nunca trava. As não lidas pendentes saem no grupo "NÃO LIDAS",
+  com uma folha que separa o grupo.
 - Para proteger o código de barras, o número não é impresso no envelope quando há texto, imagem ou desenho
   no lugar dele, ou quando o app não consegue verificar. A tela avisa quais páginas saem sem número.
+
+ROTAS, ENVELOPES E IMPRESSÃO
+- Cada rota tem uma letra. O envelope sai como "ROTA B  3/24" (rota B, entrega 3 de 24), sem nome de pessoa.
+  Se faltar espaço, sai só o número.
+- No PDF das intimações, cada rota começa por uma capa com a letra e o nome de quem leva (ou uma linha para
+  escrever). Pode imprimir frente e verso: a capa e a intimação de páginas ímpares já vêm com o verso em branco.
+- "Quem leva?", em cada rota, troca o nome (e o telefone) sem recalcular. Muda a tela, a capa, a folha da rota,
+  as mensagens e o relatório de km. Os envelopes e o trajeto não mudam.
+- O nome do entregador a pé é opcional, no campo abaixo da caixa dele.
+- A rota mostra "aberta para impressão" depois que você abre o PDF ou manda imprimir a folha dela (o app não sabe
+  se o papel saiu).
+- Se mover uma parada de uma rota já aberta, ela passa a mostrar "imprimir de novo" até você abrir outra vez o
+  PDF das intimações dela. A folha da rota sozinha não basta quando há envelopes.
+- "Recalcular rotas" pede um segundo toque se já houver rota enviada ou aberta para impressão.
+- Se você mudar equipe, partida, zonas, zonas de risco ou ajustes, a tela avisa que as rotas são do cálculo
+  anterior: recalcule, ou desfaça a mudança.
+- Se as rotas ou os nomes mudarem depois de registrar o dia no relatório de km, registre de novo.
 
 ISOLAMENTO
 - Nenhuma conexão sai deste computador enquanto o app está aberto.

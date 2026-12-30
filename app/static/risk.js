@@ -11,12 +11,13 @@ const rName = (z, i) => z.name.trim() || (z.kind === "rua" ? z.street.trim() : `
 async function riskLoad() {
   try {
     const r = await api("/api/zonas-risco");
-    R.list = (r.zones || []).map(({ expired, ...z }) => z); R.border = r.border_m || 75;
-  } catch { R.list = []; }
+    R.list = (r.zones || []).map(({ expired, ...z }) => z); R.border = r.border_m || 75; R.ready = true; R.failed = false;
+  } catch { R.list = []; R.failed = true; }
 }
 
 // Salva e, com uma lista aberta, confere de novo as entregas do dia (as decisões da revisão ficam).
 function riskSave(msg) {
+  updatePlan();
   clearTimeout(R.timer);
   R.timer = setTimeout(async () => {
     const note = $("r-save");
@@ -150,7 +151,7 @@ function riskOnIngest() { R.fitted = false; if ($("risk-box").open) riskStops();
 
 async function riskInit() {
   await riskLoad();
-  riskMode(false); riskRender();
+  riskMode(false); riskRender(); updatePlan();
   const box = $("risk-box");
   box.addEventListener("toggle", () => {
     if (!box.open) return;

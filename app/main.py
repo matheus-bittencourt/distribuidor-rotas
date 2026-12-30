@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import addrmemory, driverstore, jobs, kmlog, parity, pedestrian, riskzones, stamp, templates, zonegroups, zonestore, zones
+from . import addrmemory, cover, driverstore, jobs, kmlog, parity, pedestrian, riskzones, routecode, stamp, templates, zonegroups, zonestore, zones
 from .config import FALLBACK_DEPOT, RMPA_CITIES, SETTINGS
 from .extract import COLUMN_LABELS, NeedMapping, check_city, extract, llm_provider, to_query
 from .geocode import geocode_stops, in_metro, in_region, make_geocoder
@@ -102,6 +102,7 @@ class DriverIn(BaseModel):
 class PedestrianIn(BaseModel):
     enabled: bool = True              # entregas da zona do Centro vão todas para um entregador a pé
     start: PointIn = PointIn()        # vazio = ponto padrão dentro da zona (Praça da Alfândega)
+    name: str = Field("", max_length=60)
 
 
 class ZoneIn(BaseModel):
@@ -148,7 +149,7 @@ class MoveIn(BaseModel):
 
 class WhoIn(BaseModel):
     driver: int                                   # posição da rota
-    name: str = Field("", max_length=60)          # "" = volta a ficar sem entregador
+    name: str = Field("", max_length=60)          # "" = volta ao nome da lista ou a "sem entregador"
 
 
 class StopPatch(BaseModel):
@@ -473,22 +474,6 @@ def _left_out(job: jobs.Job) -> list:
     return [s for s in job.stops if s.status in OUT_STATUSES and s.pages and s.src in job.sources]
 
 
-def _divider(text: str):
-    """Folha A4 que separa um grupo do outro no maço das intimações de fora."""
-    from pypdf import PageObject
-    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
-
-    page = PageObject.create_blank_page(width=595, height=842)
-    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
-                             NameObject("/BaseFont"): NameObject("/Helvetica-Bold"), NameObject("/Encoding"): NameObject("/WinAnsiEncoding")})
-    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})})
-    stream = DecodedStreamObject()
-    raw = text.encode("cp1252").replace(b"(", b"\\(").replace(b")", b"\\)")
-    stream.set_data(b"BT /F1 28 Tf 60 620 Td (%s) Tj ET" % raw)
-    page[NameObject("/Contents")] = stream
-    return page
-
-
 def _tally(job: jobs.Job) -> dict | None:
     """Conta das intimações: recebidas = nas rotas + depois do cálculo + fora + não lidas + repetidas.
     Só entram as entregas de PDF de intimações; da planilha enviada junto, só o que também está no PDF."""
@@ -748,27 +733,20 @@ def _zone_specs(req: SolveIn, geocoder=None) -> list[zonegroups.ZoneSpec]:
     return out
 
 
-def _stamp_name(d: dict) -> str:
-    """Nome que vai junto do número no envelope: a zona; "CENTRO" na rota do Centro; senão o entregador."""
-    return d["group"] or ("CENTRO" if d["mode"] == "pe" else d["label"])
-
-
 def _number(drivers: list[dict]) -> None:
-    """N/total de cada entrega, na ordem de visita. Rotas com o mesmo nome no envelope (vários entregadores numa
-    zona) dividem uma contagem só: uma leva 1 a 12 de 24, a seguinte 13 a 24. Assim nenhum número se repete."""
-    totals: Counter = Counter()
-    for d in drivers:
-        d["stamp"] = _stamp_name(d)
-        totals[d["stamp"].upper()] += d["deliveries"]
-    done: Counter = Counter()
-    for d in drivers:
-        key = d["stamp"].upper()
-        first = done[key] + 1
+    """Código de cada rota, pela posição na lista, e N/total de cada entrega dela, na ordem de visita."""
+    for i, d in enumerate(drivers):
+        d["route"] = routecode.code(i)
+        n = 0
         for row in d["stops"]:
             for x in row["deliveries"]:
-                done[key] += 1
-                x["seq"] = f"{done[key]}/{totals[key]}"
-        d["stamp_range"] = [first, done[key], totals[key]]
+                n += 1
+                x["seq"] = f"{n}/{d['deliveries']}"
+
+
+def _zone_name(d: dict) -> str:
+    """Zona escrita na capa da rota. Sem grupo, a rota a pé é a do Centro."""
+    return d["group"] or ("Centro (a pé)" if d["mode"] == "pe" else "Sem zona")
 
 
 def _slot(job: jobs.Job, stop, readers: dict) -> tuple[int, object] | None:
@@ -932,6 +910,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         crew = [(d.label or f"Entregador {i + 1}", d.start.address or "") for i, d in enumerate(req.drivers)]
         own_start = [bool(d.start.address) or d.start.lat is not None for d in req.drivers]
         unassigned: set[int] = set()
+        couriers = [" ".join(d.label.split()) for d in req.drivers]     # quem leva, o que a capa imprime
 
         def virtual(label):
             unassigned.add(len(crew))
@@ -1029,7 +1008,8 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             if mode == "pe":                      # a pé não volta: acaba na última entrega
                 end, end_addr = ((seq[-1][0].lat, seq[-1][0].lon), seq[-1][0].address) if seq else (start, start_addr)
             return {
-                "index": i, "label": label, "mode": mode, "unassigned": i in unassigned, "group": "",
+                "index": i, "label": label, "courier": couriers[i] if i < len(couriers) else "",
+                "mode": mode, "unassigned": i in unassigned, "group": "",
                 "own_start": i < len(own_start) and own_start[i],
                 "assignable": i in unassigned, "leftover": i == leftover,   # rota criada sem entregador
                 "start": {"lat": start[0], "lon": start[1], "address": start_addr},
@@ -1068,8 +1048,10 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         walker = None
         if wres is not None:
             idxs = [int(walk_idx[j]) for j in wres.routes[0]]
-            walker = make_driver(len(crew), pedestrian.LABEL, walk_start, walk_addr, idxs,
+            walker_name = " ".join(req.pedestrian.name.split())
+            walker = make_driver(len(crew), walker_name or pedestrian.LABEL, walk_start, walk_addr, idxs,
                                  wres.leg_seconds[0], wres.leg_meters[0], walk_start, walk_addr, "pe")
+            walker["courier"] = walker_name
 
         # Trajeto por ruas para o mapa (OSRM ou malha offline; na estimativa, linhas retas entre as paradas).
         def route_pts(d):
@@ -1138,6 +1120,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                       for _, group in sorted(missing.items())]
         job.routed = routed
         job.result = {
+            "calculated_at": datetime.datetime.now().isoformat(timespec="minutes"),
             "depot": {"lat": depot[0], "lon": depot[1], "address": req.depot.address or ""},
             "balance": req.balance, "balance_by": req.balance_by, "km_tolerance": req.km_tolerance, "zone_weight": zw, "matrix": method["v"], "service_seconds": service,
             "total_min": round(total_seconds / 60), "status": res.status if res else "ok",
@@ -1194,9 +1177,8 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                     nd = make_driver(i, d["label"], start, d["start"]["address"], order, legs, meters, depot,
                                      req.depot.address or "", "moto")
                     nd["group"], nd["path"] = d["group"], None
-                    nd["unassigned"] = d["unassigned"]            # "Quem leva?" já respondido continua
-                    if "route_name" in d:
-                        nd["route_name"] = d["route_name"]
+                    # "Quem leva?" já respondido continua, com o nome de antes guardado para voltar
+                    nd.update({k: d[k] for k in ("route", "courier", "unassigned", "route_name", "listed_courier") if k in d})
                     if method["v"] in ("osrm", "ruas") and nd["stops"]:
                         try:
                             nd["path"] = (osrm_paths([route_pts(nd)]) if method["v"] == "osrm"
@@ -1227,9 +1209,10 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 return out
             route_of.update(new_routes)
             old_total = by_idx[src]["total_min"] + by_idx[to]["total_min"]
-            res_["drivers"] = [nsrc if d["index"] == src else nto if d["index"] == to else d for d in res_["drivers"]]
+            drivers = [nsrc if d["index"] == src else nto if d["index"] == to else d for d in res_["drivers"]]
+            _number(drivers)      # cada rota conta a sua: só as duas mexidas mudam de números
+            res_["drivers"] = drivers      # só depois de numeradas: um PDF ou CSV pode ser pedido a qualquer momento
             res_["total_min"] += nsrc["total_min"] + nto["total_min"] - old_total
-            _number(res_["drivers"])      # a contagem é por zona: as outras rotas dela também mudam
             by2 = {d["index"]: d for d in res_["drivers"]}
             for z in res_["zones"]:
                 z["deliveries"] = sum(by2[g]["deliveries"] for g in z["drivers"])
@@ -1304,7 +1287,9 @@ def _km_rows(result: dict) -> tuple[list[kmlog.KmRow], int]:
         if d["count"] == 0:
             continue
         found = driverstore.find(saved, d["label"])
-        start = "a pe" if d["mode"] == "pe" else "casa" if d.get("own_start") else "ponto"
+        # "Quem leva?" deu a rota a outra pessoa: a casa é a de quem está na lista, então quem assumiu saiu do ponto
+        swapped = driverstore.key(d.get("courier", "")) != driverstore.key(d.get("listed_courier", d.get("courier", "")))
+        start = "a pe" if d["mode"] == "pe" else "casa" if d.get("own_start") and not swapped else "ponto"
         name = (found.name if found else d["label"])[:60]
         calc = calc_of(foot_matrix if d["mode"] == "pe" else result.get("matrix"))
         rows.append(kmlog.KmRow(name=name, km=d["km"], deliveries=d["deliveries"],
@@ -1376,7 +1361,7 @@ def km_clear():
 
 @app.post("/api/jobs/{job_id}/quem")
 def set_courier(job_id: str, body: WhoIn):
-    """"Quem leva?": dá nome a uma rota calculada sem entregador, sem recalcular. O número no envelope continua o da zona."""
+    """"Quem leva?": troca o nome de qualquer rota calculada, sem recalcular. O envelope não muda: leva o código da rota."""
     job = _job(job_id)
     found = job.result
     if job.state != "pronto" or found is None:
@@ -1385,11 +1370,11 @@ def set_courier(job_id: str, body: WhoIn):
         d = next((d for d in found["drivers"] if d["index"] == body.driver), None)
         if d is None:
             raise HTTPException(404, "Rota não encontrada.")
-        if not d.get("assignable"):
-            raise HTTPException(400, "Esta rota já tem entregador definido na lista.")
         name = " ".join(body.name.split())
-        d.setdefault("route_name", d["label"])
-        d["label"], d["unassigned"] = name or d["route_name"], not name
+        d.setdefault("route_name", d["label"])          # o rótulo e o nome do cálculo, para onde o "" volta
+        d.setdefault("listed_courier", d["courier"])
+        d["label"], d["courier"] = name or d["route_name"], name or d["listed_courier"]
+        d["unassigned"] = d["assignable"] and not name    # só a rota criada sem entregador volta a ficar sem um
         job.pending_move = None       # uma prévia de mudança guardada ainda teria o nome antigo
     return d
 
@@ -1400,7 +1385,9 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
     """Páginas das intimações de um entregador (ou de todos, um após o outro), na ordem da rota; com
     `stop`, só as de uma entrega (para conferir o original na revisão); com `fora`, as das entregas que não entram
     nas rotas (descartadas, em zona de risco, sem resolver e não lidas). Com `numerar`, cada intimação de uma rota
-    leva o número dela na janela do envelope. Abre no navegador, que já oferece imprimir e salvar.
+    leva o número dela na janela do envelope. Cada rota começa pela capa dela (ver `cover`), e cada grupo das de fora,
+    pela folha separadora. Fora do `stop`, intimação de páginas ímpares é seguida de uma em branco (impressão frente e
+    verso). Abre no navegador, que já oferece imprimir e salvar.
     O PDF das rotas é recusado (409) enquanto a conta das intimações não fecha (ver `_print_block`)."""
     from pypdf import PdfReader, PdfWriter
 
@@ -1408,7 +1395,7 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
     if not job.sources:
         raise HTTPException(404, "Esta lista não veio de um PDF de intimações.")
     marks: dict[int, tuple[str, str]] = {}
-    dividers: dict[int, str] = {}           # entrega antes da qual entra uma folha separadora
+    before: dict[int, list] = {}            # entrega antes da qual entram folhas do app: capa ou separadora
     if stop is not None:
         if not 0 <= stop < len(job.stops):
             raise HTTPException(404, "Entrega não encontrada.")
@@ -1423,7 +1410,7 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
                                      ("revisar", "SEM RESOLVER"), ("nao_lidas", "NÃO LIDAS"))]
         groups = [(label, g) for label, g in groups if g]
         if len(groups) > 1 or groups[0][0] == "NÃO LIDAS":     # as não lidas saem sempre com a folha delas
-            dividers = {g[0]: f"{label} ({len(g)})" for label, g in groups}
+            before = {g[0]: cover.divider(f"{label} ({len(g)})") for label, g in groups}
         ids = [i for _, g in groups for i in g]
     else:
         found = job.result
@@ -1436,8 +1423,15 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
         if not drivers:
             raise HTTPException(404, "Entregador não encontrado.")
         ids = [x["id"] for d in drivers for r in d["stops"] for x in r["deliveries"]]
+        for d in drivers:
+            # a capa vai antes da primeira entrega da rota que tem página; sem nenhuma, sairia uma folha solta
+            paged = [x["id"] for r in d["stops"] for x in r["deliveries"]
+                     if job.stops[x["id"]].pages and job.stops[x["id"]].src in job.sources]
+            if paged:
+                before[paged[0]] = cover.route_cover(d["route"], d["courier"], _zone_name(d), d["deliveries"],
+                                                     d["count"], found["calculated_at"], len(paged))
         if numerar:
-            marks = {x["id"]: (d["stamp"], x["seq"]) for d in drivers for r in d["stops"] for x in r["deliveries"]}
+            marks = {x["id"]: (d["route"], x["seq"]) for d in drivers for r in d["stops"] for x in r["deliveries"]}
     readers: dict[int, PdfReader] = {}     # um por PDF de origem (a lista pode vir de vários)
     writer = PdfWriter()
     for i in ids:
@@ -1446,20 +1440,24 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
             continue
         if s.src not in readers:
             readers[s.src] = PdfReader(io.BytesIO(job.sources[s.src]))
-        if i in dividers:
-            writer.add_page(_divider(dividers[i]))
+        for sheet in before.get(i, ()):
+            writer.add_page(sheet)
         mark = marks.get(i)
         found = _slot(job, s, readers) if mark else None
         for p in s.pages:
             page = writer.add_page(readers[s.src].pages[p])
             if found and p == found[0]:
                 stamp.apply(page, found[1], *mark)
+        # frente e verso: intimação de páginas ímpares ganha um verso, para a próxima folha começar numa frente
+        if stop is None and len(s.pages) % 2:
+            last = writer.pages[-1].mediabox
+            writer.add_blank_page(width=last.width, height=last.height)
     if not writer.pages:
         raise HTTPException(404, "Nenhuma página para este entregador.")
     buf = io.BytesIO()
     writer.write(buf)
     name = (f"intimacao-pagina-{job.stops[stop].pages[0] + 1}" if stop is not None
-            else "intimacoes-de-fora" if fora else "intimacoes" if driver is None else f"intimacoes-rota-{driver + 1}")
+            else "intimacoes-de-fora" if fora else "intimacoes" if driver is None else f"intimacoes-rota-{drivers[0]['route']}")
     return Response(buf.getvalue(), media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="{name}.pdf"'})
 
@@ -1473,14 +1471,14 @@ def export_csv(job_id: str, driver: int | None = None):
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["entregador", "ordem", "nome", "endereco", "codigo_rastreio", "zona", "latitude", "longitude",
-                "chegada_estimada_min", "distancia_trecho_km", "numero"])
+                "chegada_estimada_min", "distancia_trecho_km", "numero", "rota"])
     for d in found["drivers"]:
         if driver is not None and d["index"] != driver:
             continue
         for r in d["stops"]:
             for x in r["deliveries"]:  # uma linha por entrega; a ordem se repete nas entregas da mesma parada
                 w.writerow([d["label"], r["order"], x["name"], x["address"], x["code"], r["zone"],
-                            r["lat"], r["lon"], r["eta_min"], r["leg_km"], x["seq"]])
+                            r["lat"], r["lon"], r["eta_min"], r["leg_km"], x["seq"], d["route"]])
     return Response(
         ("﻿" + buf.getvalue()).encode("utf-8"), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="rotas.csv"'},

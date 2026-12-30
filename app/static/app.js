@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const state = { job: null, cfg: null, map: null, routes: [], okCount: 0, result: null, texts: [], sent: [], timers: {}, fromPrefs: false };
+const state = { job: null, cfg: null, map: null, routes: [], okCount: 0, result: null, texts: [], sent: [], printed: [], reprint: [], round: 0, timers: {}, fromPrefs: false };
 const NS = "http://www.w3.org/2000/svg";
 const PREF_KEY = "distribuidor.prefs.v1";
 const JOB_KEY = "distribuidor.job.v1";   // só o id do processamento, para sobreviver a um recarregamento da página
@@ -25,7 +25,7 @@ const api = async (path, opts) => {
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).detail || msg; } catch {}
-    throw new Error(msg);
+    throw Object.assign(new Error(msg), { status: r.status });
   }
   return r.json();
 };
@@ -157,6 +157,8 @@ async function init() {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") document.querySelectorAll("details.more[open]").forEach((d) => { d.open = false; d.querySelector("summary").focus(); }); });
   document.querySelectorAll("#steps a").forEach((a) => a.addEventListener("click", (e) => { e.preventDefault(); if (a.getAttribute("aria-disabled") !== "true") $(a.hash.slice(1)).scrollIntoView({ behavior: "smooth", block: "start" }); }));
   twoStepGenerate();
+  // abrir o PDF conta como impressão; o botão do meio do mouse também abre, e por isso também conta
+  ["click", "auxclick"].forEach((t) => document.addEventListener(t, onPdfClick));
   $("me").addEventListener("click", addMe);
   $("forget").addEventListener("click", forgetPrefs);
   $("map-go").addEventListener("click", sendMapping);
@@ -185,7 +187,7 @@ async function init() {
   memInit();
   $("move-dialog").addEventListener("close", (e) => {
     const dlg = e.target, mv = dlg._move; dlg._move = null;
-    if (dlg.returnValue === "go" && mv) commitMove(mv.pv, mv.marked);
+    if (dlg.returnValue === "go" && mv) commitMove(mv);
     dlg.returnValue = "";
   });
   // etapa ainda fechada: focável e anunciada como indisponível, mas sem levar a lugar nenhum
@@ -352,11 +354,27 @@ async function restore(id) {
     state.job = id; show("wipe"); setHasJob(true);
     if (j.state === "mapear") return renderMapping(j.mapping);
     if (j.state === "lendo" || j.state === "geocodificando") return pollIngest();
-    if (j.state === "erro") { setStatus("s1status", j.error, "err"); return; }
+    // cálculo guardado desta lista: ela foi lida, e o erro é do cálculo (sem ele, é da leitura)
+    if (j.state === "erro" && loadCalc()?.job !== id) { setStatus("s1status", j.error, "err"); return; }
     renderIngest(j);
-    if (j.state === "calculando") return awaitResult();
+    // a lista já voltou: cálculo que falhou aparece onde sempre aparece, e não como falha ao recuperar
+    try {
+      if (j.state === "erro") throw calculationError(j.error);
+      if (j.state === "calculando") return await awaitResult();
+    } catch (e) { if (!e.calculation) throw e; setStatus("s2status", e.message, "err"); announce(e.message); return; }
     if (j.state === "pronto") renderResult(await fetchResult());
-  } catch { state.job = null; setHasJob(false); show("wipe", false); try { sessionStorage.removeItem(JOB_KEY); } catch {} }
+  } catch (e) {
+    if (e.status === 404) { clearSession(); state.job = null; setHasJob(false); show("wipe", false); return; }
+    // falha que passa (rede, servidor ocupado): nada é apagado, e o botão de apagar continua à mão
+    state.job = id; show("wipe");
+    setStatus("s1status", `Não consegui recuperar a lista (${e.message}). Recarregue a página para tentar de novo.`, "err");
+  }
+}
+
+// Tudo o que este navegador guardou sobre a lista: ao apagar, ao trocar de arquivo e quando ela já não existe.
+function clearSession() {
+  try { sessionStorage.removeItem(JOB_KEY); sessionStorage.removeItem(PRESET_KEY); } catch {}
+  clearSent(); clearWho(); kmForget(); clearPrinted(); clearCalc();
 }
 
 // Mesmo comportamento das outras confirmações (twoStep): sem prazo; desarma ao sair do botão ou com Esc.
@@ -389,7 +407,7 @@ function setHasJob(on) {
   placeGuide();
 }
 function resetPanels() {
-  state.result = null; state.sent = []; state.tally = state.printBlock = null; document.body.classList.remove("has-result"); placeGuide();
+  state.result = null; state.sent = []; state.printed = []; state.reprint = []; newRound(); state.tally = state.printBlock = null; document.body.classList.remove("has-result"); placeGuide();
   ["review-card", "left-out", "s2", "s3", "map-card"].forEach((i) => show(i, false));
   show("s1report", false); state.lastDiscard = null; $("empty-busy").hidden = true; setStatus("s2status", ""); setStep(1);
 }
@@ -400,7 +418,7 @@ async function upload(files) {
   const fd = new FormData(); files.forEach((f) => fd.append("file", f));
   try {
     const { job_id } = await api("/api/upload", { method: "POST", body: fd });
-    state.job = job_id; state.seedList = true; clearWho(); show("wipe"); setHasJob(true);
+    state.job = job_id; state.seedList = true; clearSession(); show("wipe"); setHasJob(true);
     try { sessionStorage.setItem(JOB_KEY, job_id); } catch {}
     await pollIngest();
   } catch (e) { setStatus("s1status", e.message, "err"); }
@@ -704,8 +722,14 @@ function parseDrivers() {
     return { label: name, start: crewStart(name, start), phone };
   });
 }
-// Telefones por nome, lidos da lista atual (vale também para um resultado restaurado).
-const phoneByLabel = () => Object.fromEntries([...Object.values(loadWho()).map((w) => [w.name, w.phone]), ...parseDrivers().map((d) => [d.label, d.phone])].filter(([, p]) => p).map(([l, p]) => [l, phoneOf(p) || p]));
+// Telefones por nome: os da lista atual e, por cima, os digitados em "Quem leva?" (valem também para um resultado
+// restaurado). O digitado vale até a lista mudar o telefone daquele nome.
+const listPhones = () => Object.fromEntries(parseDrivers().filter((d) => d.phone).map((d) => [d.label, d.phone]));
+function phoneByLabel() {
+  const list = listPhones(), out = { ...list };
+  for (const [name, t] of Object.entries(loadPhones())) if ((list[name] || "") === t.over) out[name] = phoneOf(t.phone);
+  return out;
+}
 const waUrl = (phone, text) => `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
 // Tolerância por entrega, em minutos inteiros (0 a 30).
 const defaultToleranceMin = () => Math.round((state.cfg.delivery_tolerance_seconds ?? 60) / 60);
@@ -784,12 +808,13 @@ function updatePlan() {
     : `${stops} para ${d.length} entregador${d.length > 1 ? "es" : ""} · ${preset ? preset.label.toLowerCase() : `igualando ${BY_LABEL[by]} (${pct(b)})`} · ${tol} min de folga por entrega.`
       + (idle ? ` Mais entregadores que entregas: ${idle} ficaria${idle > 1 ? "m" : ""} sem rota.` : "");
   $("plan").classList.toggle("warn", !!idle);
-  if (typeof Z !== "undefined" && Z.list.length && state.okCount) {
-    if (!Z.use) $("plan").textContent += " Sem as zonas salvas.";
-    if (state.result && Z.use !== !!state.result.zones?.length) {
-      $("plan").textContent += ` As rotas na tela foram calculadas ${Z.use ? "sem" : "com"} as zonas: recalcule para valer.`;
-      $("plan").classList.add("warn");
-    }
+  if (typeof Z !== "undefined" && Z.list.length && state.okCount && !Z.use) $("plan").textContent += " Sem as zonas salvas.";
+  // sem as zonas, o cadastro ou as zonas de risco não dá para comparar: a tela diz isso, e não que está desatualizado
+  const unchecked = Z.failed || C.failed || R.failed;
+  if (!$("s3").hidden && (unchecked || isStale())) {
+    $("plan").textContent += unchecked ? " Não consegui conferir se as rotas estão atualizadas: recarregue a página."
+      : " Você mudou a equipe, as zonas ou os ajustes: as rotas na tela são do cálculo anterior. Recalcule para valer.";
+    $("plan").classList.add("warn");
   }
   const bad = typeof zonesIncomplete === "function" ? zonesIncomplete() : [];
   if (bad.length) {
@@ -811,35 +836,79 @@ function addMe() {
   }, () => setStatus("s2status", "Não consegui obter a localização. Verifique a permissão do navegador.", "err"));
 }
 
+const calculationError = (msg) => Object.assign(new Error(msg), { calculation: true });
 async function awaitResult() {
   for (;;) {
     await sleep(1500);
     const j = await api(`/api/jobs/${state.job}`);
-    if (j.state === "erro") throw new Error(j.error);
+    if (j.state === "erro") throw calculationError(j.error);
     if (j.state === "pronto") break;
   }
   renderResult(await fetchResult());
 }
 
-// Recalcular troca as rotas: as marcações de "copiado" deixam de valer. Se já houver envios, pede confirmação.
+// Pergunta do botão quando recalcular joga fora envios ou impressões; "" = nada a perder.
+function recalcQuestion(sent, printed) {
+  const got = `${sent} já ${sent > 1 ? "receberam" : "recebeu"}`;
+  const open = `${printed} rota${printed > 1 ? "s" : ""} já aberta${printed > 1 ? "s" : ""} para impressão`;
+  if (sent && printed) return `Recalcular? ${got} e ${open}`;
+  if (sent) return `Recalcular? ${got} a rota atual`;
+  return printed ? `Recalcular? ${open}` : "";
+}
+// Recalcular troca as rotas: as marcações de "copiado" e de impressão deixam de valer. Se houver alguma, pede confirmação.
 function disarmSolve() { const b = $("solve"); clearTimeout(b._t); if (b.classList.contains("armed")) { b.classList.remove("armed"); updatePlan(); } }
 function solveClick() {
   const b = $("solve"), n = state.sent.filter((s) => s.rota || s.links).length;
-  if (state.result && n && !b.classList.contains("armed")) {
+  const p = new Set([...state.printed, ...state.reprint]).size, ask = recalcQuestion(n, p);
+  if (state.result && ask && !b.classList.contains("armed")) {
     b.classList.add("armed"); b._armedAt = Date.now(); b._t = setTimeout(disarmSolve, 8000);
-    b.textContent = `Recalcular? ${n} já ${n > 1 ? "receberam" : "recebeu"} a rota atual`;
-    announce(`${b.textContent}. Recalcular troca as rotas: o que já foi enviado deixa de valer e as marcações de envio são apagadas. Clique de novo para confirmar (vale por 8 segundos), ou Esc para cancelar.`);
+    b.textContent = ask;
+    const [what, marks] = n && p ? ["enviado ou impresso", "de envio e de impressão"] : n ? ["enviado", "de envio"] : ["impresso", "de impressão"];
+    announce(`${ask}. Recalcular troca as rotas: o que já foi ${what} deixa de valer e as marcações ${marks} são apagadas. Clique de novo para confirmar (vale por 8 segundos), ou Esc para cancelar.`);
     return;
   }
   if (b.classList.contains("armed") && Date.now() - (b._armedAt || 0) < 600) return;
   clearTimeout(b._t); b.classList.remove("armed");
-  clearSent();
   solve();
 }
 
+// O que o cálculo leva ao servidor. O telefone fica só no navegador: vão nome e partida.
+function solveBody() {
+  return {
+    depot: { address: $("depot").value.trim() }, drivers: parseDrivers().map(({ label, start }) => ({ label, start })), balance: parseFloat($("balance").value),
+    balance_by: $("balance-by").value, zone_weight: parseFloat($("zone").value),
+    tolerance_seconds: toleranceMin() * 60, km_tolerance: kmTolerance(), traffic: parseFloat($("traffic").value) || 1,
+    pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: zStartPayload(Z.centro), name: Z.centro.name.trim() },
+    zones: zonesPayload(), require_drivers: Z.use && Z.require, parity: Z.use && Z.parity, side_rules: Z.rules,
+  };
+}
+
+// ---- cálculo desatualizado: compara o que está na tela com o que foi enviado no último cálculo que deu certo
+const CALC_KEY = "distribuidor.calculo.v1";
+// Só o que muda as rotas: zona de risco desligada ou vencida não vale, e o nome dela não conta.
+function calcSnapshot() {
+  const body = solveBody();
+  body.depot.address ||= state.cfg.default_depot;   // em branco é o ponto padrão, que volta escrito depois de recarregar
+  // quem atende uma zona, as trocas de lado e as zonas de risco não têm ordem: tirar e pôr de volta não é mudança
+  body.zones = body.zones.map((z) => ({ ...z, drivers: [...z.drivers].sort((a, b) => a - b) }));
+  body.side_rules = sortedByText(body.side_rules);
+  const risk = R.list.filter((z) => z.active && !rExpired(z))
+    .map((z) => [z.kind, z.poly, z.street, z.bairro, z.num_from, z.num_to, z.side]);
+  return JSON.stringify([body, sortedByText(risk)]);
+}
+const sortedByText = (list) => list.map((x) => [JSON.stringify(x), x]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, x]) => x);
+function loadCalc() { try { return JSON.parse(sessionStorage.getItem(CALC_KEY)); } catch { return null; } }
+function saveCalc(snap) { try { sessionStorage.setItem(CALC_KEY, JSON.stringify({ job: state.job, snap })); } catch {} }
+function clearCalc() { try { sessionStorage.removeItem(CALC_KEY); } catch {} }
+function isStale() {
+  // zonas, cadastro e zonas de risco chegam depois do resultado: antes disso não dá para comparar
+  if (!state.result || !Z.ready || !C.ready || !R.ready) return false;
+  const last = loadCalc();
+  return last?.job === state.job && last.snap !== calcSnapshot();
+}
+
 async function solve() {
-  const drivers = parseDrivers();
-  if (!drivers.length && !zonesAlone()) return setStatus("s2status", "Informe pelo menos um entregador.", "err");
+  if (!parseDrivers().length && !zonesAlone()) return setStatus("s2status", "Informe pelo menos um entregador.", "err");
   savePrefs(); setStep(2);
   const btn = $("solve"); btn.dataset.busy = "1"; btn.disabled = true; show("s3", false);
   document.body.classList.remove("has-result"); placeGuide();
@@ -853,14 +922,11 @@ async function solve() {
   };
   tick(); const timer = setInterval(tick, 1000);
   try {
-    await post(`/api/jobs/${state.job}/solve`, {
-      // o telefone fica só no navegador: o servidor recebe nome e partida
-      depot: { address: $("depot").value.trim() }, drivers: drivers.map(({ label, start }) => ({ label, start })), balance: parseFloat($("balance").value),
-      balance_by: $("balance-by").value, zone_weight: parseFloat($("zone").value),
-      tolerance_seconds: toleranceMin() * 60, km_tolerance: kmTolerance(), traffic: parseFloat($("traffic").value) || 1,
-      pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false, start: zStartPayload(Z.centro) },
-      zones: zonesPayload(), require_drivers: Z.use && Z.require, parity: Z.use && Z.parity, side_rules: Z.rules,
-    });
+    const snap = calcSnapshot();   // o que foi enviado: uma mudança feita durante o cálculo já conta como desatualizado
+    await post(`/api/jobs/${state.job}/solve`, solveBody());
+    // o servidor aceitou: as marcas do resultado anterior não valem mais (recusado o pedido, continuam valendo), e o
+    // retrato já fica guardado, para o aviso valer mesmo se a página recarregar durante o cálculo
+    saveCalc(snap); clearSent(); clearPrinted(); state.sent = []; state.printed = []; state.reprint = []; newRound();
     try {   // lembra com qual predefinição este cálculo foi feito (para o veredito e para um recarregamento)
       const m = JSON.parse(sessionStorage.getItem(PRESET_KEY) || "{}");
       m[state.job] = document.querySelector('input[name="preset"]:checked')?.value || "custom";
@@ -876,11 +942,15 @@ async function solve() {
   }
 }
 
-// ---- "Quem leva?": o nome vai ao servidor; o telefone fica só no navegador. Vale também ao recalcular a mesma lista.
+// ---- "Quem leva?": o nome vai ao servidor; o telefone fica só no navegador, guardado pelo nome de quem o tem.
+// Nas rotas criadas sem entregador, o nome volta a valer ao recalcular a mesma lista.
 const WHO_KEY = "distribuidor.quem.v1";
+const PHONES_KEY = "distribuidor.quem.telefones.v1";
+function loadPhones() { try { return JSON.parse(sessionStorage.getItem(PHONES_KEY)) || {}; } catch { return {}; } }
+function savePhones(p) { try { sessionStorage.setItem(PHONES_KEY, JSON.stringify(p)); } catch {} }
 function loadWho() { try { return JSON.parse(sessionStorage.getItem(WHO_KEY)) || {}; } catch { return {}; } }
 function saveWho(w) { try { sessionStorage.setItem(WHO_KEY, JSON.stringify(w)); } catch {} }
-function clearWho() { try { sessionStorage.removeItem(WHO_KEY); } catch {} }
+function clearWho() { try { sessionStorage.removeItem(WHO_KEY); sessionStorage.removeItem(PHONES_KEY); } catch {} }
 const routeName = (d) => d.route_name || d.label;
 async function fetchResult() {
   let r = await api(`/api/jobs/${state.job}/result`);
@@ -890,34 +960,75 @@ async function fetchResult() {
   return r;
 }
 function whoForm(d) {
-  const saved = loadWho()[routeName(d)], id = `who-${d.index}`;
+  const id = `who-${d.index}`, shown = (d.courier && state.phones?.[d.label]) || "";   // o telefone é o do nome no campo
   const input = el("input", { id, type: "text", maxlength: "80", placeholder: "Nome; telefone (opcional)", autocomplete: "off" });
-  input.value = d.unassigned ? "" : [d.label, saved?.phone].filter(Boolean).join("; ");
+  input.value = [d.courier, shown].filter(Boolean).join("; ");
+  Object.assign(input.dataset, { route: d.route, shown: input.value });
   const err = el("span", { class: "err", role: "alert", hidden: "" });
-  const form = el("form", { class: "whoform" }, el("label", { for: id }, "Quem leva?"), input, el("button", { type: "submit", class: "ghost" }, "Definir"), err);
+  const done = el("p", { class: "hint", hidden: "" });
+  const form = el("form", { class: "whoform" }, el("label", { for: id }, "Quem leva?"), input, el("button", { type: "submit", class: "ghost" }, "Definir"), err, done,
+    // o trajeto não é recalculado: se saía da casa de quem estava na lista, continua saindo de lá
+    ...(d.own_start && d.route_name && crewKey(d.label) !== crewKey(d.route_name) ? [el("p", { class: "hint" }, `O trajeto continua partindo da casa de ${d.route_name}.`)] : []));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const [name, ...rest] = input.value.split(";").map((s) => s.trim());
-    const phone = rest.find((p) => phoneOf(p)) || "";
-    try { await post(`/api/jobs/${state.job}/quem`, { driver: d.index, name }); }
+    const [first, ...rest] = input.value.split(";").map((s) => s.trim());
+    const name = first.split(/\s+/).join(" "), phone = rest.find((p) => phoneOf(p)) || "";   // o nome como o servidor grava
+    let now;
+    const round = state.round;
+    try { now = await post(`/api/jobs/${state.job}/quem`, { driver: d.index, name }); }
     catch (x) { err.textContent = x.message; err.hidden = false; return; }
-    const who = loadWho();
-    if (name) who[routeName(d)] = { name, phone }; else delete who[routeName(d)];
-    saveWho(who);
-    const keep = state.sent.map((x) => ({ ...x }));
-    renderResult(await fetchResult(), { keepScroll: true });
-    state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
-    announce(name ? `${name} leva a rota ${routeName(d)}` : `Rota ${routeName(d)} voltou a ficar sem entregador`);
+    if (state.round !== round) return;   // a lista ou o cálculo já é outro
+    if (d.assignable) {
+      const who = loadWho();
+      if (name) who[routeName(d)] = { name }; else delete who[routeName(d)];
+      saveWho(who);
+    }
+    // só o telefone digitado agora: o que veio preenchido é de quem estava antes e não passa para o nome novo
+    if (name && phoneOf(phone) !== phoneOf(shown)) {
+      const typed = loadPhones(), list = listPhones()[name] || "";
+      if (phone && phoneOf(phone) !== list) typed[name] = { phone, over: list };
+      else if (phone || crewKey(name) === crewKey(d.courier)) delete typed[name];   // apagado de propósito, ou o da lista
+      savePhones(typed);
+    }
+    let r = null;
+    try { r = await fetchResult(); } catch {}
+    if (state.round !== round) return;
+    if (r) {
+      const drafts = whoDrafts(d.route);
+      renderResult(r, { keepScroll: true });
+      restoreDrafts(drafts);
+    }
+    // outra pessoa na rota: quem entrou não recebeu nada, então a rota dela volta para a fila de envio
+    const swapped = crewKey(now.courier) !== crewKey(d.courier), at = state.result.drivers.findIndex((x) => x.index === d.index);
+    const undone = swapped && !!(state.sent[at]?.rota || state.sent[at]?.links);
+    if (undone) state.sent[at] = { rota: false, links: false };
+    saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
+    if (!r) return tellUnread();
+    const unsent = undone ? `A marca de envio da rota ${now.route} foi desfeita${now.courier ? `: envie para ${now.courier}` : ""}.` : "";
+    if (unsent) $("sent-last").textContent = unsent;
+    const cover = swapped && state.result.has_pages    // sem PDF não há capa nem envelope
+      ? `Mudaram só a capa e a folha da rota ${now.route}. Os envelopes continuam valendo.` : "";
+    const sheet = swapped && !state.result.has_pages && [...state.printed, ...state.reprint].includes(now.route)
+      ? `A folha da rota ${now.route} mudou: imprima de novo.` : "";
+    const note = [cover, sheet, unsent].filter(Boolean).join(" ");
+    const line = $(id)?.form.querySelector("p.hint");
+    if (line && note) { line.textContent = note; line.hidden = false; }
+    announce(`${now.courier ? `${now.courier} leva a Rota ${now.route}` : `Rota ${now.route} voltou a ficar sem entregador`}. ${note}`);
     $(id)?.focus({ preventScroll: true });
   });
   return form;
 }
 
+// Nomes digitados e ainda não confirmados em outras rotas sobrevivem ao redesenho de uma troca (por rota, não por nome).
+const whoInputs = () => [...document.querySelectorAll(".whoform input")];
+const whoDrafts = (except) => new Map(whoInputs().filter((x) => x.dataset.route !== except && x.value !== x.dataset.shown).map((x) => [x.dataset.route, x.value]));
+const restoreDrafts = (drafts) => whoInputs().forEach((x) => { if (drafts.has(x.dataset.route)) x.value = drafts.get(x.dataset.route); });
+
 // ------------------------------------------------------------------ etapa 3: resultado
 const SEP = "\n\n———\n\n";
 // Mensagem 1: a rota (paradas na ordem). Mensagem 2: só os links do Maps. Enviadas em sequência.
 function routeText(d, depotAddr) {
-  const lines = [`*${d.label}* — ${d.count} paradas, ${d.deliveries} entregas (~${fmtMin(d.total_min)}, ~${Math.round(d.km)} km)`, ""];
+  const lines = [`*Rota ${d.route} — ${d.label}* — ${d.count} paradas, ${d.deliveries} entregas (~${fmtMin(d.total_min)}, ~${Math.round(d.km)} km)`, ""];
   const one = (x) => `${x.name} — ${addrText(x)}${x.code ? ` [${x.code}]` : ""}`;
   d.stops.forEach((s) => {
     if (s.n_deliveries > 1) { lines.push(`${s.order}. ${s.n_deliveries} entregas neste endereço:`); s.deliveries.forEach((x) => lines.push(`   • ${one(x)}`)); }
@@ -927,7 +1038,7 @@ function routeText(d, depotAddr) {
   return lines.join("\n");
 }
 function linksText(d) {
-  const lines = [`*${d.label}* — links do Maps`, "Abra na ordem: o 1º parte da sua localização atual e cada seguinte começa onde o anterior terminou.", ""];
+  const lines = [`*Rota ${d.route} — ${d.label}* — links do Maps`, "Abra na ordem: o 1º parte da sua localização atual e cada seguinte começa onde o anterior terminou.", ""];
   d.links.forEach((l, i) => lines.push(`Trecho ${i + 1} (${l.first > l.last ? "última parada" : `paradas ${l.first}–${l.last}`}${l.ends_at_depot ? " → chegada" : ""}):`, l.url, ""));
   return lines.join("\n").trim();
 }
@@ -969,15 +1080,97 @@ function refreshSent(i) {
 const SENT_KEY = "distribuidor.copiados.v1";
 const PRESET_KEY = "distribuidor.predefinicao.v1";
 const resultSig = (r) => [state.job, r.deliveries, r.total_min, ...r.drivers.map((d) => d.stops[0]?.id ?? "")].join("|");
-function saveSent() { try { sessionStorage.setItem(SENT_KEY, JSON.stringify({ sig: state.sig, sent: state.sent })); } catch {} }
-function loadSent(r) {
+// Cada marca é guardada com o conteúdo que cada rota tinha quando foi feita (as entregas, na ordem). Ao redesenhar ou
+// recarregar, a rota que mudou perde a marca de envio, e a impressa passa a "imprimir de novo": vale para o "Mover
+// para…" mesmo que a leitura do resultado falhe ou a página recarregue no meio, sem regravar nada na hora de mover.
+const routeSig = (d) => d.stops.flatMap((s) => s.deliveries.map((x) => x.id)).join(",");
+const routeSigs = (r) => Object.fromEntries(r.drivers.map((d) => [d.route, routeSig(d)]));
+const changedSince = (mark, d) => mark?.routes?.[d.route] !== undefined && mark.routes[d.route] !== routeSig(d);
+function saveMark(key, data) { try { sessionStorage.setItem(key, JSON.stringify({ job: state.job, routes: routeSigs(state.result), ...data })); } catch {} }
+// Registro com `sig` e sem `routes` é o da versão anterior.
+function storedMark(key) {
   try {
-    const s = JSON.parse(sessionStorage.getItem(SENT_KEY));
-    if (s && s.sig === state.sig && s.sent.length === r.drivers.length) return s.sent;
+    const s = JSON.parse(sessionStorage.getItem(key));
+    if (s && (s.routes ? s.job === state.job : s.sig === state.sig)) return s;
   } catch {}
   return null;
 }
+function saveSent() { saveMark(SENT_KEY, { sent: state.sent }); }
+function loadSent(r, mark) {
+  if (!Array.isArray(mark?.sent) || mark.sent.length !== r.drivers.length) return null;
+  return r.drivers.map((d, i) => (changedSince(mark, d) ? { rota: false, links: false } : { rota: !!mark.sent[i]?.rota, links: !!mark.sent[i]?.links }));
+}
 function clearSent() { try { sessionStorage.removeItem(SENT_KEY); } catch {} }
+
+// ---- marcas de impressão, por código de rota (duas rotas podem ter o mesmo nome); mesma assinatura das de envio.
+// `printed`: aberta para impressão. `reprint`: mudou depois de aberta, e o papel antigo ainda existe.
+const PRINTED_KEY = "distribuidor.impressas.v1";
+function savePrinted() { saveMark(PRINTED_KEY, { printed: state.printed, reprint: state.reprint }); }
+function loadPrinted(r, mark) {
+  const codes = r.drivers.map((d) => d.route), list = (v) => (Array.isArray(v) ? v.filter((c) => codes.includes(c)) : []);
+  const changed = r.drivers.filter((d) => changedSince(mark, d)).map((d) => d.route), printed = list(mark?.printed);
+  return { printed: printed.filter((c) => !changed.includes(c)),
+    reprint: [...new Set([...list(mark?.reprint), ...printed.filter((c) => changed.includes(c))])] };
+}
+function clearPrinted() { try { sessionStorage.removeItem(PRINTED_KEY); } catch {} }
+function refreshPrinted() {
+  document.querySelectorAll(".driver").forEach((row) => {
+    const code = state.result.drivers[+row.dataset.i].route, again = state.reprint.includes(code);
+    row.querySelector(".chip.reprint").hidden = !again;
+    row.querySelector(".chip.printed").hidden = again || !state.printed.includes(code);
+  });
+}
+// Rotas marcadas só pelo clique no PDF, antes de se saber se têm página nele.
+const tentative = new Set();
+// Outro cálculo ou outra lista: uma resposta pedida antes não muda mais nada.
+function newRound() { state.round++; tentative.clear(); }
+// `replaced`: rotas cujo papel antigo o novo substitui, e que deixam de esperar reimpressão.
+function markPrinted(codes, replaced = []) {
+  codes.forEach((c) => tentative.delete(c));
+  state.printed = [...new Set([...state.printed, ...codes])];
+  state.reprint = state.reprint.filter((c) => !replaced.includes(c));
+  savePrinted(); refreshPrinted();
+}
+const pagedStops = async (job) => new Set((await api(`/api/jobs/${job}/stops`)).filter((s) => s.pages.length).map((s) => s.id));
+// Códigos das rotas que têm alguma intimação com página no PDF: só essas saem na impressão.
+const routesWithPages = (drivers, paged) => drivers.filter((d) => d.stops.some((s) => s.deliveries.some((x) => paged.has(x.id)))).map((d) => d.route);
+// `query` é o data-pdf do link: "driver=N" (uma rota) ou "" (todas).
+async function markPdf(query) {
+  const job = state.job, round = state.round, only = new URLSearchParams(query).get("driver");
+  const list = state.result.drivers.filter((d) => only === null || d.index === +only);
+  const codes = list.map((d) => d.route), clicked = routeSigs(state.result);
+  // o clique já conta como aberta (o Recalcular pergunta por ela); a resposta do servidor só ajusta
+  codes.filter((c) => !state.printed.includes(c) && !state.reprint.includes(c)).forEach((c) => tentative.add(c));
+  state.printed = [...new Set([...state.printed, ...codes])];
+  savePrinted(); refreshPrinted();
+  let paged;
+  // sem resposta, ficam abertas e o "imprimir de novo" continua: melhor avisar a mais
+  try { paged = routesWithPages(list, await pagedStops(job)); } catch { codes.forEach((c) => tentative.delete(c)); return; }
+  if (state.round !== round || !state.result) return;
+  const none = codes.filter((c) => !paged.includes(c) && tentative.delete(c));   // sem página: não saiu papel dela
+  codes.forEach((c) => tentative.delete(c));   // respondido o clique, nenhuma rota dele fica em dúvida
+  state.printed = state.printed.filter((c) => !none.includes(c));
+  state.reprint = state.reprint.filter((c) => !none.includes(c));
+  // rota que mudou depois do clique: o papel é o antigo, e o redesenho já a pôs em "imprimir de novo"
+  const now = routeSigs(state.result), same = paged.filter((c) => now[c] === clicked[c]);
+  markPrinted(same, same);
+}
+// A folha nova não substitui envelope antigo: só tira o "imprimir de novo" de rota sem nenhuma página no PDF.
+async function sheetPrinted(list) {
+  markPrinted(list.map((d) => d.route));
+  const job = state.job, round = state.round, clicked = routeSigs(state.result);
+  const pending = list.filter((d) => state.reprint.includes(d.route));
+  if (!pending.length) return;
+  let paged = [];
+  if (state.result.has_pages) { try { paged = routesWithPages(pending, await pagedStops(job)); } catch { return; } }
+  if (state.round !== round || !state.result) return;
+  const now = routeSigs(state.result);
+  markPrinted([], pending.map((d) => d.route).filter((c) => !paged.includes(c) && now[c] === clicked[c]));
+}
+function onPdfClick(e) {
+  const a = e.target.closest?.("a[data-pdf]");
+  if (a && e.button < 2 && a.getAttribute("aria-disabled") !== "true") markPdf(a.dataset.pdf);   // travado não abre nada
+}
 
 const KIND = { rota: ["Rota", "copiada"], links: ["Links", "copiados"] };
 function showLastCopy(i, kind) {
@@ -1068,7 +1261,7 @@ function sheetFor(d, r) {
     k === 0 ? el("td", { class: "c-eta", rowspan: String(s.deliveries.length) }, fmtMin(s.eta_min)) : "",
     el("td", { class: "c-ok" }, el("span", { class: "box" }))))));
   return el("section", { class: "sheet" },
-    el("h1", {}, `Rota — ${d.label}`),
+    el("h1", {}, `Rota ${d.route} — ${d.label}`),
     el("p", { class: "meta" }, `${today} · ${d.count} paradas · ${d.deliveries} entregas · ~${fmtMin(d.total_min)} · ~${Math.round(d.km)} km`),
     el("p", { class: "meta" }, d.mode === "pe"
       ? `A pé · Partida: ${d.start.address || `${d.start.lat.toFixed(5)}, ${d.start.lon.toFixed(5)}`} · Termina na última entrega`
@@ -1099,12 +1292,15 @@ function summarySheet(r) {
       ...(r.risk?.out || r.risk?.included ? [line("Zona de risco", `${r.risk.out} fora do dia${r.risk.included ? ` · ${r.risk.included} incluída${r.risk.included > 1 ? "s" : ""} só hoje` : ""}`)] : []),
       ...(r.manual_moves ? [line("Paradas movidas à mão", String(r.manual_moves))] : []),
       line("Como foi calculado", `${r.matrix.startsWith("estimativa") ? "tempos e km estimados em linha reta" : "tempos e km pelas ruas"}${(r.traffic || 1) > 1 ? `, deslocamento com +${Math.round((r.traffic - 1) * 100)}% de trânsito` : ""} · folga de ${Math.round((r.tolerance_seconds ?? 0) / 60)} min por entrega`))),
-    el("table", {}, el("thead", {}, el("tr", {}, ...["Linha", "Entregador", "Zona", "Paradas", "Entregas", "Tempo", "Km"].map((h) => el("th", {}, h)))),
-      el("tbody", {}, ...dr.map((d) => el("tr", {}, el("td", { class: "c-n" }, String(d.index + 1)), el("td", {}, d.label),
+    el("table", {}, el("thead", {}, el("tr", {}, ...["Rota", "Entregador", "Zona", "Paradas", "Entregas", "Tempo", "Km"].map((h) => el("th", {}, h)))),
+      el("tbody", {}, ...dr.map((d) => el("tr", {}, el("td", { class: "c-n" }, d.route), el("td", {}, d.label),
         el("td", {}, d.group || (d.mode === "pe" ? "A pé" : d.zones[0]?.name || "–")), el("td", {}, String(d.count)), el("td", {}, String(d.deliveries)), el("td", {}, fmtMin(d.total_min)), el("td", {}, `${Math.round(d.km)}`))))),
     el("p", { class: "foot" }, "Tempos e km são estimativas, sem trânsito em tempo real. Este resumo não traz nomes nem endereços de clientes."));
 }
-function printSheets(list, title) { printNodes(list.map((d) => sheetFor(d, state.result)), title); }
+function printSheets(list, title) {
+  sheetPrinted(list);
+  printNodes(list.map((d) => sheetFor(d, state.result)), title);
+}
 function printNodes(nodes, title) {
   const area = $("print-area"), oldTitle = document.title;
   area.replaceChildren(...nodes);
@@ -1182,7 +1378,7 @@ function renderResult(r, opts = {}) {
   const leftover = dr.find((d) => d.leftover);   // sobra sem ninguém livre
   const outside = n - eq.length, zoneRoutes = dr.filter((d) => d.group && d !== leftover).length;
   const outsideDriver = (d) => !!d.group || d.mode === "pe";
-  const plate = (d) => { const k = dr.indexOf(d); return el("span", { class: "swatch mini", style: `background:${color(k)}`, title: d.label }, String(k + 1)); };
+  const plate = (d) => el("span", { class: "swatch mini", style: `background:${color(dr.indexOf(d))}`, title: d.label }, d.route);
   const multi = all.filter((s) => s.n_deliveries > 1).length;
   if (multi) notes.push(`${multi} paradas reúnem várias entregas no mesmo endereço (casa ou condomínio)`);
   if (zones.length) notes.push(`${zones.length} zona${zones.length > 1 ? "s" : ""} desenhada${zones.length > 1 ? "s" : ""}: cada uma é dividida só entre os entregadores dela`);
@@ -1240,14 +1436,17 @@ function renderResult(r, opts = {}) {
   renderLeftOut();
   $("calc-notes").textContent = notes.join(" · ") + ".";
   const byStreet = r.drivers.some((d) => d.path);
-  $("legend").textContent = "Cada cor é uma rota e o número marca a primeira parada dela. Círculo grande = partida; pino azul = chegada. "
+  $("legend").textContent = "Cada cor é uma rota e a letra dela marca a primeira parada. Círculo grande = partida; pino azul = chegada. "
     + (byStreet ? "Linhas seguem as ruas." : "Linhas retas, não as ruas.") + (walker ? " Contorno tracejado = zona do entregador a pé." : "") + ((r.zones || []).length ? " Contornos coloridos = zonas que você desenhou." : "");
   $("csv-all").href = `/api/jobs/${state.job}/export.csv`;
   $("pdf-all").href = pdfHref(""); $("pdf-all").hidden = $("numerar-field").hidden = !r.has_pages;
   state.texts = dr.map((d) => ({ rota: routeText(d, r.depot.address), links: linksText(d) }));
+  // com um resultado já na tela (mover, "Quem leva?"), as marcas vêm dela; depois de recarregar, do navegador
+  const shown = state.result && { routes: routeSigs(state.result), sent: state.sent, printed: state.printed, reprint: state.reprint };
   state.result = r; state.sig = resultSig(r); state.lastCopy = null; state.phones = phoneByLabel();
-  const resumed = loadSent(r);
-  state.sent = resumed || dr.map(() => ({ rota: false, links: false }));
+  state.sent = loadSent(r, shown || storedMark(SENT_KEY)) || dr.map(() => ({ rota: false, links: false }));
+  Object.assign(state, loadPrinted(r, shown || storedMark(PRINTED_KEY)));
+  saveSent(); savePrinted();
   for (const [id, label] of [["copy-all-routes", "Copiar todas as rotas"], ["copy-all-links", "Copiar todos os links"]]) {
     const b = $(id); b.classList.remove("done"); b.replaceChildren(icon("copy"), " ", label);
   }
@@ -1272,7 +1471,7 @@ function renderResult(r, opts = {}) {
     const more = el("details", { class: "more" },
       el("summary", { "aria-label": `Mais ações de ${d.label}` }, "Mais", icon("chevron")),
       el("div", { class: "menu" },
-        el("button", { onclick: () => { more.open = false; printSheets([d], `Rota ${d.label}`); } }, icon("print"), " Imprimir lista completa"),
+        el("button", { onclick: () => { more.open = false; printSheets([d], `Rota ${d.route} — ${d.label}`); } }, icon("print"), " Imprimir lista completa"),
         el("button", { class: "mark-sent", onclick: () => { more.open = false; toggleSent(i); } }, icon("check"), " Marcar como enviado, sem copiar"),
         el("a", { href: d.links[0].url, target: "_blank", rel: "noopener", onclick: () => (more.open = false) }, icon("map"), " Abrir trecho 1 no Maps (nova aba)"),
         ...(r.has_pages ? [el("a", { "data-pdf": `driver=${d.index}`, href: pdfHref(`driver=${d.index}`), target: "_blank", rel: "noopener", onclick: () => (more.open = false) },
@@ -1280,19 +1479,20 @@ function renderResult(r, opts = {}) {
         el("a", { href: `/api/jobs/${state.job}/export.csv?driver=${d.index}`, onclick: () => (more.open = false) }, icon("download"), " CSV desta rota")));
     const zoneTxt = d.unassigned ? "sem entregador" : d.group ? d.group : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
     const head = el("div", { class: "dhead" },
-      el("span", { class: "swatch", style: `background:${color(i)}` }, String(i + 1)),
-      el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado")),
-        ...(r.has_pages && d.deliveries ? [el("span", { class: "envs" }, `Envelopes ${d.stamp} ${d.stamp_range[0]}${d.stamp_range[1] > d.stamp_range[0] ? `–${d.stamp_range[1]}` : ""} de ${d.stamp_range[2]}`)] : [])),
+      el("span", { class: "swatch", style: `background:${color(i)}` }, d.route),
+      el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado"), el("span", { class: "chip printed", hidden: "" }, icon("print"), " aberta para impressão"), el("span", { class: "chip warn reprint", hidden: "" }, icon("alert"), " imprimir de novo")),
+        ...(r.has_pages && d.deliveries ? [el("span", { class: "envs" }, `Envelopes ${d.route} 1${d.deliveries > 1 ? `–${d.deliveries}` : ""}`)] : [])),
       el("div", { class: "dnums" }, el("span", {}, `${d.count} paradas · ${d.deliveries} entregas`), el("span", {}, fmtMin(d.total_min)), el("span", {}, `${Math.round(d.km)} km`)),
       el("div", { class: "bar" + (outsideDriver(d) ? " hatch" : ""), role: "img", "aria-label": `${d.label}: ${CRIT[by]} em relação à maior rota livre, ${Math.round((metric(d) / maxM) * 100)}%${outsideDriver(d) ? " (fora do equilíbrio das livres)" : ""}`, style: `--bar:${color(i)}` }, el("i", { style: `width:${Math.min(100, (metric(d) / maxM) * 100)}%` })),
       el("div", { class: "dact" }, copyRoute, copyLinks, more),
     );
-    const row = el("article", { class: "driver" + (outsideDriver(d) ? " outside" : ""), "data-i": String(i), style: `--d:${i}` }, head, ...(d.assignable ? [whoForm(d)] : []), body);
+    const row = el("article", { class: "driver" + (outsideDriver(d) ? " outside" : ""), "data-i": String(i), style: `--d:${i}` }, head, whoForm(d), body);
     head.addEventListener("mouseenter", () => highlight(i)); head.addEventListener("mouseleave", () => highlight(null));
     head.addEventListener("focusin", () => highlight(i)); head.addEventListener("focusout", () => highlight(null));
     box.append(row);
   });
   state.sent.forEach((_, i) => refreshSent(i));
+  refreshPrinted();
   const resumedN = state.sent.filter((s) => s.rota || s.links).length;
   $("sent-last").textContent = resumedN ? `Retomando de onde parou: ${resumedN} entregador${resumedN > 1 ? "es" : ""} já marcado${resumedN > 1 ? "s" : ""} como enviado${resumedN > 1 ? "s" : ""}.` : "";
   updateSendbar(); updatePlan();   // "Calcular rotas" vira "Recalcular rotas"
@@ -1303,16 +1503,20 @@ function renderResult(r, opts = {}) {
   // espera o layout assentar e a restauração de rolagem do navegador (no recarregamento o painel acabou de aparecer)
   if (!opts.keepScroll) setTimeout(() => $("s3").scrollIntoView({ behavior: "smooth", block: "start" }), 300);
   if (r.manual_moves) $("calc-notes").textContent += ` ${r.manual_moves} parada${r.manual_moves > 1 ? "s" : ""} movida${r.manual_moves > 1 ? "s" : ""} à mão: o equilíbrio pode ter piorado.`;
-  if (typeof kmOnResult === "function") kmOnResult();   // km.js carrega depois de app.js: num job restaurado o resultado pode chegar antes
+  kmOnResult();
 }
 
+// Aviso depois de mover: todas as rotas que ainda esperam reimpressão, não só as duas mexidas.
+const reprintText = (codes) => (!codes.length ? "" : `Imprima de novo: ${codes.length > 1 ? `rotas ${codes.slice(0, -1).join(", ")} e ${codes.at(-1)}` : `rota ${codes[0]}`}.`);
+
 // ---- mover uma parada para outro entregador de moto, com o antes e depois dos dois
+const routeTag = (x) => `Rota ${x.route} (${x.label})`;    // duas rotas podem ter o mesmo nome: o código distingue
 const rangeTxt = (arr, f) => !arr.length ? "–" : (Math.min(...arr) === Math.max(...arr) ? f(arr[0]) : `${f(Math.min(...arr))}–${f(Math.max(...arr))}`);
 function moveSelect(d, s) {
   const sel = el("select", { class: "move", "aria-label": `Mover a parada ${s.order} (${s.name}) para outro entregador` },
     el("option", { value: "" }, "Mover para…"),
     ...state.result.drivers.filter((x) => x.mode === "moto" && x.index !== d.index)
-      .map((x) => el("option", { value: String(x.index) }, `${x.index + 1} · ${x.label}${x.group ? ` (${x.group})` : ""}`)));
+      .map((x) => el("option", { value: String(x.index) }, `${x.route} · ${x.label}${x.group ? ` (${x.group})` : ""}`)));
   sel.addEventListener("change", () => startMove(s, sel));
   return sel;
 }
@@ -1323,40 +1527,49 @@ async function startMove(s, sel) {
   try { pv = await post(`/api/jobs/${state.job}/move`, { stop: s.id, to, preview: true }); }
   catch (e) { $("sent-last").textContent = e.message; announce(e.message); return; }
   const dr = state.result.drivers, eq = (x) => x.mode !== "pe" && !x.group;
+  const tag = (k) => routeTag(dr.find((x) => x.index === k)), from = tag(pv.from), dest = tag(pv.to);
   const after = dr.map((x) => x.index === pv.from ? { ...x, ...pv.after.from } : x.index === pv.to ? { ...x, ...pv.after.to } : x);
   const row = (label, b, a) => el("tr", {}, el("th", {}, label),
     el("td", {}, `${b.deliveries} → ${a.deliveries}`), el("td", {}, `${fmtMin(b.total_min)} → ${fmtMin(a.total_min)}`), el("td", {}, `${Math.round(b.km)} → ${Math.round(a.km)} km`));
-  $("move-lede").textContent = `${pv.deliveries > 1 ? `${pv.deliveries} entregas do mesmo endereço` : "A entrega"} (${addrText(pv)}) sai de ${pv.from_label} e vai para ${pv.to_label}. As duas rotas são reordenadas.`;
+  $("move-lede").textContent = `${pv.deliveries > 1 ? `${pv.deliveries} entregas do mesmo endereço` : "A entrega"} (${addrText(pv)}) sai da ${from} e vai para a ${dest}. As duas rotas são reordenadas.`;
   $("move-table").replaceChildren(
     el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Entregas"), el("th", {}, "Tempo"), el("th", {}, "Km"))),
-    el("tbody", {}, row(pv.from_label, pv.before.from, pv.after.from), row(pv.to_label, pv.before.to, pv.after.to)));
+    el("tbody", {}, row(from, pv.before.from, pv.after.from), row(dest, pv.before.to, pv.after.to)));
   const free = dr.filter(eq), freeAfter = after.filter(eq);
   $("move-balance").textContent = free.some((x) => x.index === pv.from || x.index === pv.to)
     ? `Entre as rotas livres: tempo ${rangeTxt(free.map((x) => x.total_min), fmtMin)} → ${rangeTxt(freeAfter.map((x) => x.total_min), fmtMin)} · entregas ${rangeTxt(free.map((x) => x.deliveries), String)} → ${rangeTxt(freeAfter.map((x) => x.deliveries), String)}.`
     : "Nenhuma das duas é uma rota livre: as faixas de equilíbrio das livres não mudam.";
-  const marked = [pv.from, pv.to].filter((k) => state.sent[k] && (state.sent[k].rota || state.sent[k].links)).map((k) => dr.find((x) => x.index === k).label);
-  // a contagem é por nome no envelope: mudam os números de todas as rotas que o dividem com uma das duas
-  const stamps = [pv.from, pv.to].map((k) => dr.find((x) => x.index === k).stamp);
-  const renum = state.result.has_pages ? dr.filter((x) => stamps.includes(x.stamp)).map((x) => x.label) : [];
+  const marked = [pv.from, pv.to].filter((k) => state.sent[k] && (state.sent[k].rota || state.sent[k].links)).map(tag);
+  // cada rota conta os seus envelopes: só os das duas mexidas mudam
+  const renum = state.result.has_pages ? dr.filter((x) => x.index === pv.from || x.index === pv.to).map(routeTag) : [];
   const warn = [
-    ...(marked.length ? [`${marked.join(" e ")} já ${marked.length > 1 ? "estão marcados" : "está marcado"} como enviado${marked.length > 1 ? "s" : ""}: a rota muda e a marca será desfeita.`] : []),
-    ...(renum.length ? [`Os números dos envelopes mudam em: ${renum.join(", ")}. Se já imprimiu essas intimações, imprima de novo.`] : []),
+    ...(marked.length ? [`${marked.join(" e ")} já ${marked.length > 1 ? "estão marcadas" : "está marcada"} como enviada${marked.length > 1 ? "s" : ""}: a rota muda e a marca será desfeita.`] : []),
+    ...(renum.length ? [`Os números dos envelopes mudam só nestas duas rotas: ${renum.join(" e ")}. Se já imprimiu as intimações delas, imprima de novo.`] : []),
   ];
   $("move-warn").hidden = !warn.length;
   $("move-warn").textContent = warn.join(" ");
-  const dlg = $("move-dialog"); dlg._move = { pv, marked };
+  const dlg = $("move-dialog"); dlg._move = { pv, marked, from, dest };
   dlg.showModal(); $("move-go").focus();
 }
-async function commitMove(pv, marked) {
-  const keep = state.sent.map((x) => ({ ...x }));
-  keep[pv.from] = { rota: false, links: false }; keep[pv.to] = { rota: false, links: false };
+function tellUnread() {
+  const msg = "A mudança foi aplicada, mas não consegui ler o resultado: recarregue a página.";
+  $("sent-last").textContent = msg; announce(msg);
+}
+async function commitMove({ pv, marked, from, dest }) {
+  const round = state.round;   // lista apagada ou outro cálculo no meio: a resposta atrasada não mexe em nada
   try { await post(`/api/jobs/${state.job}/move`, { stop: pv.stop, to: pv.to, preview: false }); }
-  catch (e) { $("sent-last").textContent = e.message; announce(e.message); return; }
-  const r = await fetchResult();
-  renderResult(r, { keepScroll: true });
-  state.sent = keep; saveSent(); state.sent.forEach((_, i) => refreshSent(i)); updateSendbar();
+  catch (e) { if (state.round === round) { $("sent-last").textContent = e.message; announce(e.message); } return; }
+  if (state.round !== round) return;
+  let r = null;
+  try { r = await fetchResult(); } catch {}
+  if (state.round !== round) return;
+  if (!r) return tellUnread();
+  const drafts = whoDrafts();
+  renderResult(r, { keepScroll: true });   // as duas rotas mudaram: o redesenho ajusta as marcas delas
+  restoreDrafts(drafts);
   [pv.from, pv.to].forEach((k) => document.querySelector(`.driver[data-i="${k}"] .dtoggle`)?.click());
-  $("sent-last").textContent = `Parada movida de ${pv.from_label} para ${pv.to_label}. As duas rotas foram reordenadas${marked.length ? " e as marcas de envio delas foram desfeitas" : ""}.`;
+  $("sent-last").textContent = [`Parada movida da ${from} para a ${dest}. As duas rotas foram reordenadas${marked.length ? " e as marcas de envio delas foram desfeitas" : ""}.`,
+    reprintText(r.drivers.map((d) => d.route).filter((c) => state.reprint.includes(c)))].filter(Boolean).join(" ");
   announce($("sent-last").textContent);
 }
 
@@ -1407,7 +1620,7 @@ function updateSendbar() {
   $("copy-next-fab").disabled = !nx;
   for (const id of ["next-plate", "next-plate-fab"]) {
     const pl = $(id); pl.hidden = !nx;
-    if (nx) { pl.textContent = String(nx.i + 1); pl.style.background = color(nx.i); }
+    if (nx) { pl.textContent = state.result.drivers[nx.i].route; pl.style.background = color(nx.i); }
   }
   syncFab();
 }
@@ -1494,12 +1707,13 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// Legenda: cor + número + nome; clicar destaca a rota no mapa e enquadra só ela (clicar de novo volta a todas).
+// Legenda: cor + letra + nome; clicar destaca a rota no mapa e enquadra só ela (clicar de novo volta a todas).
 function renderLegend(r) {
   state.focusRoute = null;
   $("map-legend").replaceChildren(...r.drivers.map((d, i) => {
     const b = el("button", { type: "button", class: "lg", "aria-pressed": "false" },
-      el("span", { class: "swatch", style: `background:${color(i)}`, "aria-hidden": "true" }, String(i + 1)), el("span", { class: "lg-name" }, d.label));
+      el("span", { class: "swatch", style: `background:${color(i)}`, "aria-hidden": "true" }, d.route),
+      el("span", { class: "sr" }, `Rota ${d.route}, `), el("span", { class: "lg-name" }, d.label));
     b.addEventListener("click", () => {
       state.focusRoute = state.focusRoute === i ? null : i;
       $("map-legend").querySelectorAll(".lg").forEach((x, k) => x.setAttribute("aria-pressed", String(k === state.focusRoute)));
@@ -1569,7 +1783,7 @@ function drawMap(r) {
       .bindTooltip(`${d.label} · #${s.order}`).addTo(state.map));
     const layers = [line, ...dots];
     if (d.stops[0]) {
-      const pin = L.marker([d.stops[0].lat, d.stops[0].lon], { icon: L.divIcon({ className: "", html: `<div class="num-pin" style="background:${c}">${i + 1}</div>`, iconSize: [28, 22], iconAnchor: [14, 11] }) })
+      const pin = L.marker([d.stops[0].lat, d.stops[0].lon], { icon: L.divIcon({ className: "", html: `<div class="num-pin" style="background:${c}">${d.route}</div>`, iconSize: [28, 22], iconAnchor: [14, 11] }) })
         .bindTooltip(`${d.label}: primeira parada`).addTo(state.map);
       layers.push(pin);
     }
@@ -1604,12 +1818,12 @@ async function wipe() {
   if (!state.job) return;
   await api(`/api/jobs/${state.job}`, { method: "DELETE" }).catch(() => {});
   state.job = null; state.okCount = 0; state.result = null; state.texts = []; state.sent = [];
-  try { sessionStorage.removeItem(JOB_KEY); } catch {}
-  clearSent(); clearWho();
+  clearSession();
   state.routes.forEach((o) => o.layers.forEach((l) => l.remove())); state.routes = [];
   resetPanels(); show("wipe", false); setHasJob(false); state.lastDiscard = null; zonesOnIngest(); if (typeof riskOnIngest === "function") riskOnIngest();
   setStatus("s1status", "Pronto: lista, nomes, endereços e rotas foram apagados da memória. O elenco salvo neste navegador não foi tocado.", "ok");
   announce("Dados da sessão apagados");
 }
 
-init().catch((e) => setStatus("s1status", e.message, "err"));
+// zones.js e risk.js vêm depois deste arquivo: o início espera todos os scripts da página.
+document.addEventListener("DOMContentLoaded", () => init().catch((e) => setStatus("s1status", e.message, "err")));
