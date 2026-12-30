@@ -55,7 +55,17 @@ def is_intimacao(pages: list[str]) -> bool:
 
 
 # Complemento escrito antes do número ("SANTOS DUMONT SALA 1003 15"): sai do nome e vai para o complemento.
-_COMPL = re.compile(r"\b(?:SALAS?|SL|LOJAS?|LJS?|CONJ|CJ|APTO|AP|BLOCO|BL|ANDAR|PAVMTO|GALPAO|BOX|CX\s*PST|CAIXA POSTAL)\.?\s*-?\s*\d+[A-Z]?\b")
+# O nome do bloco só sai junto do apartamento e se fechar o trecho: em "BLOCO SOL NASCENTE" não se sabe onde
+# ele acaba, e cortar no meio é pior que deixar. "LOJA 83 E 84" sai inteiro.
+_COMPL = re.compile(
+    r"\bAP(?:TO?)?\.?:?\s*\d+[A-Z]?\s+(?:BLOCO|BL)\.?\s+[A-Z]+(?=\s*(?:[-,]|$))"
+    r"|\b(?:SALAS?|SL|LOJAS?|LJS?|CONJ|CJ|APTO|APT|AP|BLOCO|BL|ANDAR|PAVMTO|GALPAO|BOX|CX\s*PST|CAIXA POSTAL)"
+    r"\.?:?\s*-?\s*(?:\d+[A-Z]?|[A-Z]\d+)\b(?:\s+E\s+\d+\b)?")
+# Faixa de numeração do CEP ("DE 7301 ATE 8457", "ATE 6173 - LADO PA"): não é o número da casa. Só conta
+# no fim do trecho ou antes do número (ou de "N", "S/N"), para não engolir um "100 ATE O FIM". O "PAR" pode vir cortado.
+_FAIXA = re.compile(
+    r"\b(?:DE\s+\d+(?:/\d+)?\s+(?:(?:A|ATE)\s+\d+(?:/\d+)?|AO\s+FIM)|ATE\s+\d+(?:/\d+)?)\b"
+    r"(?:[\s-]*LADO\s+(?:P(?:AR?)?|[IÍ](?:M(?:P(?:AR?)?)?)?)\b)?(?=\s*(?:[-,]|\d|$|(?:N|NO|NR|NRO|NUM|N[º°])\.?\s*\d|S/?N\b))")
 # Via interna de condomínio: "RUA DO LAGO 20 PROTASIO 12000" = Rua do Lago, 20, dentro do nº 12000 da
 # Av. Protásio Alves. A busca vai pela via de acesso, que está no mapa.
 _VIA_INTERNA = re.compile(r"^(?P<interna>.+?, \d+) (?P<acesso>[A-Z][A-Z ]{3,}?) (?P<num>\d{3,5})$")
@@ -66,6 +76,10 @@ def _clean_street(rua: str, bairro: str = "") -> tuple[str, str, str]:
     rua = re.sub(r"\bNULL\b|\*+", " ", rua)                   # campo vazio do sistema de origem
     rua = re.sub(r"\s+", " ", rua).strip(" ,-")
     rua = re.sub(r"^(\w+\.?) \1\b", r"\1", rua)              # "RUA RUA X", "AVENIDA AVENIDA X"
+    faixa = " ".join(m.group(0) for m in _FAIXA.finditer(rua))
+    if faixa:
+        rua = re.sub(r"\s+,", ",", _FAIXA.sub(" ", rua))     # a vírgula depois da faixa volta ao nome
+        rua = re.sub(r"\s+", " ", rua).strip(" ,-")
     # A: cidade e bairro repetidos no fim do nome ("ANITA GARIBALDI MONT SERRAT PORTO AL")
     rua = re.sub(r"\s+PORTO\s+AL\w*\b", "", rua).strip()
     if bairro and rua.endswith(" " + bairro):
@@ -76,16 +90,19 @@ def _clean_street(rua: str, bairro: str = "") -> tuple[str, str, str]:
     rua = re.sub(r"\s+LADO\s+(?:PAR|[IÍ]MPAR)\b", "", rua)   # D: observação, não endereço
     if not _TIPO_SOLTO.match(rua):
         rua = _TIPO_JUNTO.sub(r"\1 ", rua, count=1)
+    rua = re.sub(r"\bSALA(?=[A-Z]\d)", "SALA ", rua)          # "SALAK7" -> "SALA K7"
     rua = re.sub(r"(?<=[A-Z]{3})(?=\d)", " ", rua)            # "SANTAGADA80" -> "SANTAGADA 80"
     rua = re.sub(r"(?<=\d)(?=[A-Z]{3})", " ", rua)            # "71SALA" -> "71 SALA"
     rua = re.sub(r"\b([A-Z])\.\s*(?=[A-Z])", r"\1. ", rua)    # F: "A.J.RENNER" -> "A. J. RENNER"
     rua = re.sub(r"\s\.(?=[A-Z])", " ", rua)                  # "AV .JOSE" -> "AV JOSE"
     compl = " ".join(m.group(0) for m in _COMPL.finditer(rua))  # E: salas e lojas antes do número
-    rua = re.sub(r"\s+", " ", _COMPL.sub(" ", rua)).strip()
+    compl = " ".join(p for p in (compl, faixa) if p)
+    rua = re.sub(r"\s+", " ", _COMPL.sub(" ", rua)).strip(" ,-")  # sem o traço que sobra em "8765-LJS 7"
     rua = re.sub(r"\s+(?:N|NO|NR|NRO|NUM|N[º°])\.?\s*(?=\d)", " ", rua)  # "X N. 3245", "X NRO 52"
     # vírgula antes do número da casa ("RUA X 865" -> "RUA X, 865"), que é como o geocodificador separa
-    # nome e número. Número seguido de "DE" faz parte do nome ("RUA 3 DE MAIO 100").
-    rua = re.sub(r"(?<=[A-Z.])\s+(\d+)(?!\s+D[EAO]S?\b)", r", \1", rua, count=1)
+    # nome e número. Número seguido de "DE" faz parte do nome ("RUA 3 DE MAIO 100"),
+    # e o "(?!\d)" impede de partir o "31 DE FEVEREIRO" em "3" e "1".
+    rua = re.sub(r"(?<=[A-Z.])\s+(\d+)(?!\d)(?!\s+D[EAO]S?\b)", r", \1", rua, count=1)
     m = _VIA_INTERNA.match(rua)
     acesso = f"{m['acesso']}, {m['num']}" if m else ""
     return rua, compl, acesso
@@ -114,7 +131,12 @@ def _address(lines: list[str]) -> tuple[str, str, str, str]:
         rua, compl, _ = _clean_street(lines[0])
         return clean_value(rua), (cep.group(1) if cep else ""), compl, ""
     bairro = m["bairro"].strip(" -")
+    faixa = _FAIXA.match(bairro)   # "X - ATE 6173 - LADO PA - BAIRRO": a faixa caiu no campo do bairro
+    if faixa:
+        bairro = bairro[faixa.end():].strip(" -")
     rua, compl, acesso = _clean_street(m["rua"], bairro)
+    if faixa:
+        compl = " ".join(p for p in (compl, faixa.group(0)) if p)
     cidade = m["cidade"].strip() + (f"/{m['uf']}" if m["uf"] else "")
     cep = m["cep"] if "-" in m["cep"] else f"{m['cep'][:5]}-{m['cep'][5:]}"
     tail = ", ".join(p for p in (bairro, cidade) if p)
