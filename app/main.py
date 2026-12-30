@@ -816,7 +816,7 @@ def _slot(job: jobs.Job, stop, readers: dict) -> tuple[int, object] | None:
         if stop.src not in readers:
             readers[stop.src] = PdfReader(io.BytesIO(job.sources[stop.src]))
         job.slots[stop.id] = None
-        for p in stop.pages:
+        for p in reversed(stop.pages):          # o bloco do destinatário fica no fim; a frente é a mais pesada
             slot = stamp.find_slot(readers[stop.src].pages[p])
             if slot:
                 job.slots[stop.id] = (p, slot)

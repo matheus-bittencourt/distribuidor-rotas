@@ -12,6 +12,7 @@ from pypdf.generic import (ArrayObject, ContentStream, DecodedStreamObject, Dict
 
 from app import extract as ex
 from app import main, pageink, stamp
+from app.models import Stop
 from test_intimacoes import PAGES
 from test_multi_files import _send, _wait
 from test_pedestrian import INSIDE, OUTSIDE, _job_with
@@ -784,6 +785,23 @@ def test_barras_dentro_da_imagem_transparente_impedem():
     # pontos visíveis bem no lugar do número (x 303 a 459, y 353 a 365)
     barras = [(x, y) for x in range(32, 48, 2) for y in range(25, 29)]
     assert stamp.find_slot(com(MOLDURA, Im0=moldura(visiveis=barras))) is None
+
+
+def test_procura_primeiro_na_ultima_pagina(monkeypatch):
+    lidas = []
+    real = stamp.find_slot
+    monkeypatch.setattr(stamp, "find_slot", lambda page: lidas.append(page.page_number) or real(page))
+    job = main.jobs.create()
+    job.sources[0] = pdf([FRENTE, AR])
+    stop = Stop(id=0, name="", address="", query="", pages=[0, 1])
+    assert main._slot(job, stop, {})[0] == 1
+    assert lidas == [1]
+
+
+def test_so_volta_a_frente_quando_a_ultima_pagina_nao_tem_lugar():
+    job = main.jobs.create()
+    job.sources[0] = pdf([AR, FRENTE])
+    assert main._slot(job, Stop(id=0, name="", address="", query="", pages=[0, 1]), {})[0] == 0
 
 
 def test_cada_conteudo_e_interpretado_uma_vez(monkeypatch):
