@@ -1425,11 +1425,11 @@ def pages_pdf(job_id: str, driver: int | None = None, stop: int | None = None, n
         ids = [x["id"] for d in drivers for r in d["stops"] for x in r["deliveries"]]
         for d in drivers:
             # a capa vai antes da primeira entrega da rota que tem página; sem nenhuma, sairia uma folha solta
-            first = next((x["id"] for r in d["stops"] for x in r["deliveries"]
-                          if job.stops[x["id"]].pages and job.stops[x["id"]].src in job.sources), None)
-            if first is not None:
-                before[first] = cover.route_cover(d["route"], d["courier"], _zone_name(d), d["deliveries"], d["count"],
-                                                  found["calculated_at"])
+            paged = [x["id"] for r in d["stops"] for x in r["deliveries"]
+                     if job.stops[x["id"]].pages and job.stops[x["id"]].src in job.sources]
+            if paged:
+                before[paged[0]] = cover.route_cover(d["route"], d["courier"], _zone_name(d), d["deliveries"],
+                                                     d["count"], found["calculated_at"], len(paged))
         if numerar:
             marks = {x["id"]: (d["route"], x["seq"]) for d in drivers for r in d["stops"] for x in r["deliveries"]}
     readers: dict[int, PdfReader] = {}     # um por PDF de origem (a lista pode vir de vários)

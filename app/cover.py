@@ -48,6 +48,40 @@ def _clean(text: str) -> str:
     return " ".join(text.split()).encode("cp1252", "replace").decode("cp1252")
 
 
+def _start(text: str, size: float, tail: str = "") -> str:
+    """O maior começo do texto que, com `tail`, cabe numa linha em negrito."""
+    n = 0
+    while n < len(text) and _width(text[:n + 1] + tail, size, True) <= WIDTH - 2 * MARGIN:
+        n += 1
+    return text[:n]
+
+
+def _courier_lines(courier: str) -> tuple[list[str], int]:
+    """"Quem leva: NOME" e o corpo: uma linha a 28 se couber; senão duas, no maior corpo de 28 a 18 em que as duas
+    cabem; senão duas a 18, cortadas com "…". Sem letra nem número que a fonte escreva, a linha para escrever."""
+    name = _clean(courier)
+    if not any(c.isalnum() for c in name):
+        return [f"Quem leva: {'_' * 24}"], 28         # passa um pouco da largura: `_page` diminui
+    text = f"Quem leva: {name}"
+    words = text.split()
+    fits = lambda t, size: _width(t, size, True) <= WIDTH - 2 * MARGIN
+    if fits(text, 28):
+        return [text], 28
+    for size in range(28, 17, -1):
+        n = 1                                          # palavras na primeira linha
+        while n < len(words) - 1 and fits(" ".join(words[:n + 1]), size):
+            n += 1
+        first, rest = " ".join(words[:n]), " ".join(words[n:])
+        if fits(first, size) and fits(rest, size):
+            return [first, rest], size
+    if not fits(words[n], 18):                         # palavra maior que a linha: parte no meio dela
+        first = _start(text, 18).rstrip()
+        rest = text[len(first):].lstrip()
+    if not fits(rest, 18):
+        rest = _start(rest, 18, "…").rstrip() + "…"
+    return [first, rest], 18
+
+
 def _page(lines: list[tuple[str, float, bool, float]]) -> list[PageObject]:
     """Folha e verso. Cada linha é (texto, corpo, negrito, altura); a que não cabe na largura sai com corpo menor."""
     data = []
@@ -72,17 +106,25 @@ def _page(lines: list[tuple[str, float, bool, float]]) -> list[PageObject]:
 
 
 def route_cover(route: str, courier: str, zone: str, deliveries: int, stops: int,
-                calculated_at: str) -> list[PageObject]:
-    """Capa do maço de uma rota e o verso dela. Sem `courier`, fica a linha para escrever o nome."""
+                calculated_at: str, in_bundle: int | None = None) -> list[PageObject]:
+    """Capa do maço de uma rota e o verso dela. Sem `courier`, fica a linha para escrever o nome. `in_bundle` é
+    quantas das entregas têm intimação neste maço; a capa só diz quando é menos (ou outro número) que o total."""
     when = datetime.datetime.fromisoformat(calculated_at).strftime("%d/%m/%Y %H:%M")
-    return _page([
-        (f"ROTA {route}", 72, True, 700),
-        (f"Quem leva: {courier or '_' * 24}", 28, True, 610),
-        (f"Zona: {zone}", 20, False, 555),
+    names, size = _courier_lines(courier)
+    gap = round(1.2 * size)
+    down = gap * (len(names) - 1)                      # o nome em duas linhas empurra o resto para baixo
+    lines = [(f"ROTA {route}", 72, True, 700)]
+    lines += [(name, size, True, 610 - gap * i) for i, name in enumerate(names)]
+    lines += [
+        (f"Zona: {zone}", 20, False, 555 - down),
         (f"{deliveries} {'entrega' if deliveries == 1 else 'entregas'}, {stops} {'parada' if stops == 1 else 'paradas'}",
-         20, False, 520),
-        (f"Calculado em {when}", 14, False, 470),
-    ])
+         20, False, 520 - down),
+    ]
+    if in_bundle is not None and in_bundle != deliveries:
+        lines.append((f"{in_bundle} {'intimação' if in_bundle == 1 else 'intimações'} neste maço",
+                      20, False, 492 - down))
+    lines.append((f"Calculado em {when}", 14, False, 470 - down))
+    return _page(lines)
 
 
 def divider(text: str) -> list[PageObject]:

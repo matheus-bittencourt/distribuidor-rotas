@@ -32,15 +32,15 @@ def _textos(pages):
 
 
 def _linhas(page):
-    """(x, corpo, fonte, texto) de cada linha escrita na folha."""
-    out, font, size, x = [], None, 0.0, 0.0
+    """(x, altura, corpo, fonte, texto) de cada linha escrita na folha."""
+    out, font, size, x, y = [], None, 0.0, 0.0, 0.0
     for operands, op in ContentStream(page["/Contents"], page.pdf).operations:
         if op == b"Tf":
             font, size = str(operands[0]), float(operands[1])
         elif op == b"Tm":
-            x = float(operands[4])
+            x, y = float(operands[4]), float(operands[5])
         elif op == b"Tj":
-            out.append((x, size, font, str(operands[0])))
+            out.append((x, y, size, font, operands[0].original_bytes.decode("cp1252")))
     return out
 
 
@@ -65,13 +65,94 @@ def test_sem_nome_tem_linha_para_escrever():
     assert "Quem leva: ____" in _textos(cover.route_cover("C", "", "Sul", 1, 1, AGORA))[0]
 
 
-@pytest.mark.parametrize("nome", ["Ñandú 漢 " * 8, "W" * 60, "Ana\nBia\t\x00\x81", "\ud800"])
-def test_nome_longo_ou_com_caractere_fora_da_fonte_nao_quebra(nome):
-    capa = _paginas(cover.route_cover("B", nome, "M" * 60, 1500, 1500, AGORA))[0]
-    linhas = _linhas(capa)
-    assert len(linhas) == 5
-    for x, size, font, text in linhas:
+def _capa(nome="Ana", zona="Norte", total=24, no_maco=None):
+    """Linhas da capa, já conferidas: dentro das margens e sem uma linha encostar na outra."""
+    linhas = _linhas(_paginas(cover.route_cover("B", nome, zona, total, 20, AGORA, no_maco))[0])
+    for x, _y, size, font, text in linhas:
         assert x + cover._width(text, size, font == "/F2") <= 595 - x + 0.1
+    for acima, abaixo in zip(linhas, linhas[1:]):
+        assert acima[1] - abaixo[1] >= 1.1 * abaixo[2]
+    return linhas
+
+
+def _quem_leva(linhas):
+    """(corpo, texto) das linhas do nome: as que ficam entre o código da rota e a zona."""
+    fim = next(i for i, l in enumerate(linhas) if l[4].startswith("Zona:"))
+    return [(l[2], l[4]) for l in linhas[1:fim]]
+
+
+@pytest.mark.parametrize("nome, n", [("Ñandú 漢 " * 8, 6), ("W" * 60, 6), ("Ana\nBia\t\x00\x81", 5), ("\ud800", 5)])
+def test_nome_longo_ou_com_caractere_fora_da_fonte_nao_quebra(nome, n):
+    assert len(_capa(nome, "M" * 60, 1500)) == n
+
+
+def test_nome_que_cabe_fica_numa_linha_como_antes():
+    linhas = _capa("Ana")
+    assert _quem_leva(linhas) == [(28, "Quem leva: Ana")]
+    assert [l[1] for l in linhas] == [700, 610, 555, 520, 470]
+
+
+def test_nome_longo_quebra_entre_palavras_sem_encolher():
+    linhas = _capa("Maria Aparecida dos Santos Ficticia")
+    a, b = _quem_leva(linhas)
+    assert a[0] == b[0] == 28
+    assert f"{a[1]} {b[1]}" == "Quem leva: Maria Aparecida dos Santos Ficticia"
+    desce = 610 - linhas[2][1]
+    assert desce > 0 and [l[1] for l in linhas] == [700, 610, 610 - desce, 555 - desce, 520 - desce, 470 - desce]
+
+
+def test_nome_mais_longo_usa_o_maior_corpo_em_que_as_duas_linhas_cabem():
+    nome = "Maria Aparecida " * 2 + "dos Santos Ficticia de Oliveira"
+    a, b = _quem_leva(_capa(nome))
+    assert 18 <= a[0] == b[0] < 28 and f"{a[1]} {b[1]}" == f"Quem leva: {nome}"
+    palavras = f"Quem leva: {nome}".split()
+    maior = a[0] + 1        # um ponto acima, nenhuma divisão cabe
+    assert all(max(cover._width(" ".join(p), maior, True) for p in (palavras[:i], palavras[i:])) > 475
+               for i in range(1, len(palavras)))
+
+
+@pytest.mark.parametrize("nome", ["Maria Aparecida dos Santos " * 8, "W" * 200, "Ana " + "W" * 200])
+def test_nome_que_nao_cabe_nem_a_18_e_cortado_com_reticencias(nome):
+    a, b = _quem_leva(_capa(nome))
+    assert a[0] == b[0] == 18
+    assert a[1].startswith("Quem leva: ") and b[1].endswith("…") and "…" not in a[1]
+    cheia = cover._width(b[1], 18, True)
+    assert 475 - 2 * 18 < cheia <= 475
+    if "W" * 9 in nome:      # a palavra enorme enche também a primeira linha
+        assert 475 - 18 < cover._width(a[1], 18, True) <= 475
+
+
+def test_palavra_maior_que_a_linha_que_cabe_em_duas_sai_inteira():
+    a, b = _quem_leva(_capa("W" * 35))
+    assert a[0] == 18 and (a[1] + b[1]).replace(" ", "") == "Quemleva:" + "W" * 35
+
+
+@pytest.mark.parametrize("nome", ["", "   ", "\x00\x81\u200b", "\u200e\ufeff\xad", "漢字", "Ωμ 漢", "?? -- ..."])
+def test_nome_sem_nada_visivel_tem_linha_para_escrever(nome):
+    assert [t for _, t in _quem_leva(_capa(nome))] == ["Quem leva: " + "_" * 24]
+
+
+@pytest.mark.parametrize("nome, sai", [("Ana 漢", "Ana ?"), ("7", "7"), ("\u200bÉ", "É")])
+def test_nome_com_alguma_letra_da_fonte_continua(nome, sai):
+    assert [t for _, t in _quem_leva(_capa(nome))] == [f"Quem leva: {sai}"]
+
+
+@pytest.mark.parametrize("no_maco, frase", [(18, "18 intimações neste maço"), (1, "1 intimação neste maço")])
+def test_rota_mista_diz_quantas_intimacoes_ha_no_maco(no_maco, frase):
+    linhas = _capa(no_maco=no_maco)
+    textos = [l[4] for l in linhas]
+    i = textos.index("24 entregas, 20 paradas")
+    assert textos[i + 1] == frase and linhas[i + 1][2:4] == linhas[i][2:4]
+    assert textos[:i + 1] + textos[i + 2:] == [l[4] for l in _capa()]
+
+
+def test_maco_completo_deixa_a_capa_igual():
+    assert _capa(no_maco=24) == _capa()
+
+
+def test_rota_mista_com_nome_em_duas_linhas():
+    linhas = _capa("Maria Aparecida dos Santos Ficticia", no_maco=18)
+    assert len(linhas) == 7 and linhas[5][4] == "18 intimações neste maço"
 
 
 def test_largura_medida_e_a_da_helvetica():
@@ -158,6 +239,16 @@ def test_rota_sem_pagina_no_pdf_nao_ganha_capa(monkeypatch):
     paginas = _textos_do_pdf(jid)
     assert len(_capas(paginas)) == 1 and "Bia" in paginas[0]
     assert client.get(f"/api/jobs/{jid}/paginas.pdf?driver=0").status_code == 404
+
+
+def test_capa_de_rota_mista_conta_so_o_que_esta_no_maco(monkeypatch):
+    jid = _job_pdf(monkeypatch)
+    res = _solve(jid, [], drivers=[{"label": "Ana"}])
+    assert "neste maço" not in _textos_do_pdf(jid)[0]      # rota só com cartas
+    ids = [x["id"] for r in res["drivers"][0]["stops"] for x in r["deliveries"]]
+    main._job(jid).stops[ids[0]].pages = []                # como a entrega que veio só da planilha
+    capa = _textos_do_pdf(jid)[0]
+    assert "4 entregas" in capa and "3 intimações neste maço" in capa
 
 
 def test_quem_leva_e_a_hora_do_calculo_seguem_ao_mover(monkeypatch):
