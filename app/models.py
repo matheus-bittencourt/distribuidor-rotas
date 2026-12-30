@@ -27,6 +27,7 @@ class Stop:
     risk: str = ""          # zona de risco que pegou esta entrega (riskzones.py)
     risk_pick: str = ""     # decisão da revisão, só para o dia: "incluir" | "excluir"
     unread: bool = False    # intimação que não pôde ser lida: entra na revisão sem endereço
+    found: tuple | None = None   # posição achada mas duvidosa (lat, lon, precisão, lado, aviso): só vale se o operador aceitar
     apart: bool = False     # não lida marcada como "Vai separada"
     before_discard: tuple | None = None   # como estava antes do descarte, para o desfazer (não vai para a tela)
 
@@ -40,6 +41,7 @@ class Stop:
             "status": self.status, "lat": self.lat, "lon": self.lon,
             "precision": self.precision, "reason": self.reason, "zone": self.zone, "note": self.note,
             "risk": self.risk, "risk_pick": self.risk_pick, "unread": self.unread, "apart": self.apart,
+            "suggested": self.status == "revisar" and self.found is not None,
             "pages": [p + 1 for p in self.pages],  # numeração do PDF original, começando em 1
         }
 

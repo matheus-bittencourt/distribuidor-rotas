@@ -87,7 +87,7 @@ def street_type(name: str) -> str:
     return ws[0] if ws and ws[0] in TYPES else ""
 
 
-_NUM = re.compile(r"^\s*(\d{1,5})")
+_NUM = re.compile(r"^\s*(\d{1,5})(?!\d)")     # mais de 5 algarismos não é número de casa: cortar inventaria outro
 
 
 def house_number(s: str) -> int | None:
@@ -137,4 +137,4 @@ def split_number(street: str) -> tuple[str, int] | None:
 def neighbourhood_parts(query: str) -> list[str]:
     """Partes do endereço depois da rua e do número (bairro, cidade...), para desempatar ruas homônimas."""
     parts = [p.strip() for p in query.split(",") if p.strip()]
-    return [p for p in parts[1:] if house_number(p) is None and not re.fullmatch(r"[A-Za-z]{2}", p)]
+    return [p for p in parts[1:] if not re.match(r"\d{6}", p) and house_number(p) is None and not re.fullmatch(r"[A-Za-z]{2}", p)]
