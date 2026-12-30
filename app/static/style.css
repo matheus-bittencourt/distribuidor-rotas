@@ -598,6 +598,8 @@ h3.sub { font-size: .9375rem; margin: 1.25rem 0 .25rem; }
 #home-list li, #crew-list li { min-height: var(--tap); }
 #home-list label.who, #z-today-list label.check { min-width: 0; overflow-wrap: anywhere; }
 #home-list label.home { margin-left: auto; }
+#home-list { padding-right: 1rem; }   /* a barra de rolagem não cobre "Sai de casa" */
+#home-list li { row-gap: 0; }
 #z-today-list label.check { flex: 1; padding: .25rem 0; }
 #z-today-list label.check > span { display: grid; min-width: 0; }
 #home-list input, #z-today-list input { flex: none; }

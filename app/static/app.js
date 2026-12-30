@@ -806,8 +806,8 @@ function updatePlan() {
   const stops = state.okCount ? `${state.okCount} entregas` : "entregas";
   const idle = state.okCount && d.length > state.okCount ? d.length - state.okCount : 0;
   $("plan").textContent = !state.okCount ? "Nenhuma entrega localizada ainda: resolva os endereços para revisar."
-    : !d.length ? (!zonesAlone() ? noCourierText() : all.length ? `${stops} sem ninguém presente: cada zona sem entregador vira uma rota própria.`
-      : `${stops} divididas pelas zonas, sem entregadores definidos: cada zona vira uma rota.`)
+    : !d.length ? (!zonesAlone() ? noCourierText()
+      : `${stops} ${all.length ? "sem ninguém presente" : "sem entregadores definidos"}: cada zona sem entregador vira uma rota própria; o restante, se houver, vira uma rota só.`)
     : `${stops} para ${d.length} entregador${d.length > 1 ? "es" : ""} · ${preset ? preset.label.toLowerCase() : `igualando ${BY_LABEL[by]} (${pct(b)})`} · ${tol} min de folga por entrega.`
       + (idle ? ` Mais entregadores que entregas: ${idle} ficaria${idle > 1 ? "m" : ""} sem rota.` : "");
   $("plan").classList.toggle("warn", !!idle);

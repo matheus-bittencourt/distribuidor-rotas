@@ -252,13 +252,16 @@ function zRenderList() {
     const who = el("fieldset", { class: "zwho" }, el("legend", {}, "Quem atende nesta zona"));
     const chosen = names.filter((nm) => zHas(z, nm));
     const free = names.filter((nm) => zTaken(nm, i) < 0 && !zHas(z, nm));
+    // quem saiu da lista também vira chip: sem isso não dá para tirar da zona
+    const missing = z.labels.filter((l, at) => !today.has(crewKey(l)) && z.labels.findIndex((x) => crewKey(x) === crewKey(l)) === at);
+    const chip = (label, gone) => {
+      const b = el("button", { type: "button", class: gone ? "zchip warnline" : "zchip", "aria-label": `Tirar ${label} desta zona` }, label, gone ? " (fora da lista) ×" : " ×");
+      b.addEventListener("click", () => { z.labels = z.labels.filter((l) => crewKey(l) !== crewKey(label)); zSave(); zRender(); });
+      return b;
+    };
+    if (chosen.length || missing.length) who.append(el("div", { class: "zchips" }, ...chosen.map((l) => chip(l, false)), ...missing.map((l) => chip(l, true))));
     if (!names.length) who.append(el("p", { class: "hint" }, "Cadastre os entregadores acima para escolher."));
     else {
-      who.append(el("div", { class: "zchips" }, ...chosen.map((label) => {
-        const chip = el("button", { type: "button", class: "zchip", "aria-label": `Tirar ${label} desta zona` }, label, " ×");
-        chip.addEventListener("click", () => { z.labels = z.labels.filter((l) => crewKey(l) !== crewKey(label)); zSave(); zRender(); });
-        return chip;
-      })));
       const add = el("select", { id: `${id}-add`, "aria-label": `Adicionar entregador a ${z.name || `zona ${i + 1}`}` },
         el("option", { value: "" }, free.length ? "Adicionar entregador…" : "Nenhum entregador livre"), ...free.map((nm) => el("option", { value: nm }, nm)));
       add.disabled = !free.length;
@@ -269,8 +272,7 @@ function zRenderList() {
       });
       who.append(add, el("p", { class: "hint" }, "Quem já está em outra zona não aparece na lista."));
     }
-    const missing = z.labels.filter((l) => !today.has(crewKey(l)));
-    if (missing.length) who.append(el("p", { class: "hint warnline" }, `Fora da lista de entregadores: ${missing.join(", ")}. Não serão usados.`));
+    if (missing.length) who.append(el("p", { class: "hint warnline" }, "Quem está fora da lista de entregadores não é usado. Toque no nome para tirar da zona."));
     const info = el("p", { class: "zinfo hint", id: `${id}-info`, role: "status" });
     const del = el("button", { type: "button", class: "ghost danger" }, "Remover zona");
     twoStep(del, "Confirmar: remover", () => { if (Z.edit != null) zStopEdit(); Z.list.splice(i, 1); zSave(); zRender(); announce("Zona removida"); });
@@ -412,7 +414,7 @@ async function zSplit() {
     pedestrian: { enabled: $("ped-on").checked && state.cfg.pedestrian !== false },
     zones: zones.map((z) => ({ ...z, start: {} })),
   });
-  const key = `${state.job}|${state.ingestSeq}|${Z.require}|${body}`;
+  const key = `${state.job}|${state.ingestSeq}|${Z.require}|${$("balance").value}|${parseDrivers().length}|${body}`;
   if (key === zSplitKey) return;
   zSplitKey = key;
   let p;
@@ -434,6 +436,7 @@ function zRestLine(count, present, zones) {
   const walkers = new Set(zones.filter((z) => z.profile === "pe").flatMap((z) => z.drivers));
   const n = `${count} entrega${count === 1 ? "" : "s"}`;
   if (!count) return el("p", { class: "hint" }, "Restante: nenhuma entrega.");
+  if (!present.length && !zonesAlone()) return el("p", { class: "hint warnline" }, icon("alert"), ` Restante: ${n}, sem nenhuma moto presente. ${noCourierText()}`);
   if (!present.some((_, i) => !walkers.has(i))) return el("p", { class: "hint warnline" }, icon("alert"), ` Restante: ${n}, sem nenhuma moto presente. `
     + (Z.require ? "Com a exigência de entregador ligada, o cálculo não roda: marque ou acrescente um entregador de moto."
       : `${count > 1 ? "Viram" : "Vira"} uma rota só: marque ou acrescente um entregador de moto, ou desenhe zonas para ${count > 1 ? "elas" : "ela"}.`));
@@ -441,20 +444,23 @@ function zRestLine(count, present, zones) {
   const zoned = zones.some((z) => z.profile !== "pe" && z.drivers.length);
   const and = (a) => (a.length > 1 ? `${a.slice(0, -1).join(", ")} e ${a[a.length - 1]}` : a[0]);
   const first = free.slice(0, 3), more = free.length - first.length;
-  const who = !free.length ? (zoned ? "quem tiver folga nas zonas" : "")
-    : more ? `${and([...first, `mais ${more}`])}${zoned ? ", e quem tiver folga" : ""}`
-    : and(zoned ? [...first, "quem tiver folga"] : first);
+  const even = parseFloat($("balance").value) > 0;   // em 0% não há redistribuição para quem tem folga
+  const slack = even && zoned;
+  const who = !free.length ? (zoned ? (even ? "quem tiver folga nas zonas" : "as motos das zonas, por proximidade") : "")
+    : more ? `${and([...first, `mais ${more}`])}${slack ? ", e quem tiver folga" : ""}`
+    : and(slack ? [...first, "quem tiver folga"] : first);
   return el("p", { class: "hint" }, `Restante: ${n}${who ? `, entre ${who}` : ""}`);
 }
 
 // ---- usado por app.js
 const zName = (z, i) => z.name.trim() || `Zona ${i + 1}`;
-// Só as zonas marcadas; os entregadores são posições na lista dos presentes (presentDrivers).
+// Só as zonas marcadas; os entregadores são posições na lista dos presentes (presentDrivers). O mesmo nome em duas
+// linhas entra com as duas: senão a segunda contaria como moto sem zona.
 function zonesPayload() {
   const present = presentDrivers().map((d) => crewKey(d.label));
   return Z.list.map((z, i) => {
     if (z.active === false) return null;
-    const drivers = [...new Set(z.labels.map((l) => present.indexOf(crewKey(l))).filter((k) => k >= 0))];
+    const keys = new Set(z.labels.map(crewKey)), drivers = present.flatMap((k, at) => (keys.has(k) ? [at] : []));
     return { name: zName(z, i), parity_m: z.parity_m, polygon: z.poly, profile: z.profile, drivers, absent: z.labels.length > 0 && !drivers.length, start: zStartPayload(z), edge_m: z.edge || 0 };
   }).filter(Boolean);
 }
