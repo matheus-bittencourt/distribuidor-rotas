@@ -20,8 +20,14 @@ ROWS = [
     row("91000300", "RUA", "", "CURTA", 4300, -30.05, -51.15), row("91000300", "RUA", "", "CURTA", 4340, -30.0504, -51.15),
     # a mesma rua em dois CEPs vizinhos, de bairros diferentes; e uma homônima do outro lado da cidade
     row("92000100", "RUA", "", "DOS IPES", 100, -30.080, -51.180, bairro="CENTRO NOVO"),
-    row("92000200", "RUA", "", "DOS IPES", 700, -30.085, -51.180, bairro="VILA VELHA"),
+    row("92000200", "RUA", "", "DOS IPES", 300, -30.082, -51.180, bairro="VILA VELHA"),
     row("92000300", "RUA", "", "DOS IPES", 800, -30.180, -51.120, bairro="LONGE"),
+    # duas ruas de mesmo nome a 1,1 km uma da outra
+    *[row("93000100", "RUA", "", "SETE", n, -30.06 - n / 1e6, -51.17, bairro="VILA UM") for n in (31, 33, 43)],
+    row("93000200", "RUA", "", "SETE", 38, -30.070, -51.17, bairro="VILA DOIS"),
+    row("93000200", "RUA", "", "SETE", 600, -30.070, -51.17, bairro="VILA DOIS"),
+    # um CEP com dois núcleos afastados
+    row("94000100", "RUA", "", "PARTIDA", 10, -30.04, -51.16), row("94000100", "RUA", "", "PARTIDA", 20, -30.08, -51.16),
 ]
 STREETS = [osm_street("Rua Remota", ctr=(-30.12, -51.20))]
 
@@ -57,14 +63,14 @@ def test_sem_base_do_ibge_nao_ha_duvida(tmp_path):
 ])
 def test_numero_de_outro_trecho_da_avenida(geo, numero, cep, duvida):
     hit = geo.geocode(f"Avenida Longa, {numero}", cep=cep)
-    assert hit.doubt == (f"o nº {numero} não existe no trecho deste CEP: confira o endereço" if duvida else "")
+    assert hit.doubt == (f"o nº {numero} não foi achado no trecho deste CEP: confira o endereço" if duvida else "")
     assert hit.lat == pytest.approx(-30.0215, abs=0.001)
 
 
 def test_numero_que_existe_longe_vai_para_a_revisao_mesmo_perto_na_numeracao(tmp_path):
     rows = ROWS + [row("90000900", "AVENIDA", "", "LONGA", 800, -30.119, -51.20)]
     hit = LocalGeocoder(folder_with_index(tmp_path, STREETS, rows)).geocode("Avenida Longa, 800", cep="90000100")
-    assert "nº 800 não existe" in hit.doubt
+    assert "nº 800 não foi achado" in hit.doubt
 
 
 def test_rua_curta_num_cep_so_nao_e_contradicao(geo):
@@ -74,11 +80,27 @@ def test_rua_curta_num_cep_so_nao_e_contradicao(geo):
 
 
 def test_numero_exato_no_trecho_vizinho_vence_o_bairro_da_lista(geo):
-    hit = geo.geocode("Rua dos Ipes, 700, Centro Novo", cep="92000100")
-    assert (hit.lat, hit.side) == (-30.085, "numero")
+    hit = geo.geocode("Rua dos Ipes, 300, Centro Novo", cep="92000100")
+    assert (hit.lat, hit.side) == (-30.082, "numero")
     # a homônima longe dali não é usada: fica no trecho do CEP, em dúvida
     hit = geo.geocode("Rua dos Ipes, 800, Centro Novo", cep="92000100")
     assert hit.lat == -30.080 and "nº 800" in hit.doubt
+
+
+@pytest.mark.parametrize("consulta", ["Rua Sete, 38, Vila Um", "Rua Sete, 38"])
+def test_homonima_vizinha_nao_tira_a_entrega_do_cep(geo, consulta):
+    # o CEP tem os vizinhos 33 e 43: o 38 exato, a 1,1 km, é de outra rua de mesmo nome
+    hit = geo.geocode(consulta, cep="93000100")
+    assert hit.lat == pytest.approx(-30.06, abs=0.0001) and (hit.precision, hit.doubt) == ("aproximado", "")
+
+
+def test_exato_a_mais_de_300_m_sem_vizinhos_no_cep_fica_aproximado(geo):
+    hit = geo.geocode("Rua Sete, 600, Vila Um", cep="93000100")
+    assert hit.lat == pytest.approx(-30.06, abs=0.0001) and (hit.precision, hit.doubt) == ("aproximado", "")
+
+
+def test_cep_com_trechos_afastados_tem_motivo_proprio(geo):
+    assert geo.geocode("Rua Partida", cep="94000100").doubt == "este CEP tem trechos afastados: confira o número"
 
 
 def test_numero_com_mais_de_cinco_algarismos_nao_e_cortado():
@@ -112,7 +134,7 @@ def _patch(jid, status=200, **body):
 def test_vai_para_a_revisao_sem_posicao_e_com_aviso(lista):
     j = client.get(f"/api/jobs/{lista}").json()
     (s,) = j["review"]
-    assert s["reason"] == "o nº 5000 não existe no trecho deste CEP: confira o endereço"
+    assert s["reason"] == "o nº 5000 não foi achado no trecho deste CEP: confira o endereço"
     assert (s["lat"], s["lon"], s["note"], s["suggested"]) == (None, None, "", True)
     assert j["counts"] == {"revisar": 1, "ok": 1}
     assert [n for n in j["report"]["notes"] if "não combinam" in n] == [

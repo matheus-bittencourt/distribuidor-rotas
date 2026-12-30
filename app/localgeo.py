@@ -133,11 +133,13 @@ class LocalGeocoder:
     def _doubt(self, geo: Geo, hit, cep: str) -> str:
         """O CEP e o endereço se contradizem? Diz o motivo, para a revisão ("" = não, ou não dá para saber)."""
         if hit and hit.astray is not None:
-            return f"o nº {hit.astray} não existe no trecho deste CEP: confira o endereço"
+            return f"o nº {hit.astray} não foi achado no trecho deste CEP: confira o endereço"
         pts = self.ibge._points(self.ibge.by_cep.get(cep, [])) if self.ibge and cep else []
         away = min((ibge.metres((geo.lat, geo.lon), p[1:]) for p in pts), default=0)
         if away <= ibge.COMPACT:
             return ""
+        if hit and hit.by_cep:           # a rua é a do CEP: o ponto do meio é que caiu entre dois núcleos
+            return "este CEP tem trechos afastados: confira o número"
         km = f"{away / 1000:.0f}" if away >= 9950 else f"{away / 1000:.1f}".replace(".", ",")
         return f"o CEP fica a {km} km da rua achada: confira o endereço"
 

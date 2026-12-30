@@ -621,7 +621,7 @@ function renderReview(list) {
           el("button", { onclick: () => act({ risk: "incluir" }, `${s.name} entra nas rotas de hoje`) }, "Incluir na rota"),
           el("button", { class: "ghost danger", onclick: () => act({ risk: "excluir" }, `${s.name} foi para a zona de risco`) }, "Zona de risco")] : []),
         // CEP e endereço não combinam: a posição achada só vale se o operador aceitar
-        ...(s.suggested ? [el("button", { class: "ghost", title: "Usa a posição que o mapa achou, mesmo em dúvida", onclick: () => act({ accept: true }, `Posição de ${s.name} aceita`) }, "Aceitar posição")] : []),
+        ...(s.suggested ? [el("button", { class: "ghost", title: "Usa o ponto aproximado que o mapa achou (rua ou trecho do CEP)", onclick: () => act({ accept: true }, `Posição de ${s.name} aceita`) }, "Aceitar posição")] : []),
         el("button", { onclick: () => act({ address: addr.value }, `Endereço de ${s.name} procurado de novo`) }, "Buscar"),
         el("button", { onclick: () => (coords.value.trim() ? act({ coords: coords.value }, `Coordenadas de ${s.name} usadas`) : ((err.textContent = "Cole as coordenadas no formato lat, lon."), (err.hidden = false), coords.focus())) }, "Usar coords"),
         ...(s.unread && s.lat == null ? [el("button", { class: "ghost apart", onclick: async () => {

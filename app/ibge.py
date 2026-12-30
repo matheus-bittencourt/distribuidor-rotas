@@ -244,31 +244,32 @@ class IbgeIndex:
             return here
         named = self._by_name(street, num, hood)
         if here:      # o número exato em outro CEP da mesma rua vale se for ali perto
-            if named and named.kind == "numero" and metres((here.lat, here.lon), (named.lat, named.lon)) <= COMPACT:
+            # com vizinhos de numeração no CEP, o exato tem de estar junto deles: mais longe, é rua homônima
+            limit = COMPACT if here.kind == "rua" else SAME_PLACE
+            if named and named.kind == "numero" and metres((here.lat, here.lon), (named.lat, named.lon)) <= limit:
                 return named
             return self._other_stretch(here, num, cep) if num and here.kind in ("perto", "rua") else here
         return named
 
     def _other_stretch(self, here: Hit, num: int, cep: str) -> Hit:
-        """O CEP confirmou a rua, mas não o número: procura-o nos outros trechos da mesma rua. Ali perto, vale o
-        exato, mesmo em outro bairro; longe, o CEP e o endereço se contradizem (`astray`)."""
+        """O CEP confirmou a rua, mas não o número: procura-o nos outros trechos da mesma rua. Junto do
+        ponto achado, vale o exato, mesmo em outro bairro. Só longe dali, o CEP e o endereço se contradizem
+        (`astray`). No meio-termo pode ser uma rua homônima vizinha: fica o ponto do CEP, como aproximado."""
         key = full_key(here.name)
         groups = [g for i in self.by_full[key] for g in self.by_street[i]]
         mine = self._points([g for g in groups if g[0] == cep])
         if not mine:
             return here
 
-        def away(p):
-            return min(metres(p[1:], q[1:]) for q in mine)
+        def far(p):          # para no primeiro ponto do CEP que está perto
+            return all(metres(p[1:], q[1:]) > COMPACT for q in mine)
 
         exact = [p for p in self._points(groups) if p[0] == num]
-        near = [p[1:] for p in exact if away(p) <= COMPACT]
+        near = [p[1:] for p in exact if metres(p[1:], (here.lat, here.lon)) <= SAME_PLACE]
         if near:
-            if _spread(near) > SAME_PLACE:
-                return here                      # ruas homônimas vizinhas: não dá para escolher
             return Hit(*_middle(near), "numero", here.name)
         # rua inteira junto do CEP: não há outro trecho para onde ir, o ponto dela serve
-        if here.kind == "rua" and (exact or min(abs(p[0] - num) for p in mine) > FAR_NUMBER
-                                   and any(away(p) > COMPACT for p in self._points(groups))):
+        if here.kind == "rua" and (all(map(far, exact)) if exact else
+                                   min(abs(p[0] - num) for p in mine) > FAR_NUMBER and any(map(far, self._points(groups)))):
             here.astray = num
         return here
