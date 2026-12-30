@@ -534,7 +534,7 @@ details.alerts { margin: .5rem 0 0; }
 details.alerts > summary { display: flex; align-items: center; gap: .4rem; min-height: var(--tap); cursor: pointer; list-style: none; color: var(--warn); font-weight: 700; }
 details.alerts > summary::-webkit-details-marker { display: none; }
 details.alerts[open] > summary svg:last-child { transform: rotate(180deg); }
-/* quem está fora do equilíbrio das livres: barra hachurada, para não parecer entregador ocioso */
+/* quem está fora da divisão: barra hachurada, para não parecer entregador ocioso */
 .bar.hatch { background: repeating-linear-gradient(135deg, var(--field) 0 6px, var(--line) 6px 7px); }
 .bar.hatch i { opacity: .8; }
 .sendbar.all-done { border-color: var(--ok); background: var(--ok-bg); }

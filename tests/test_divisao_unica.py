@@ -2,9 +2,10 @@
 import re
 from dataclasses import replace
 
+import numpy as np
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, zonegroups
 from test_pedestrian import _job_with
 from test_zone_groups import LESTE, NORTE, SOBREPOSTA, _codes, _solve
 
@@ -237,6 +238,17 @@ def test_aviso_de_zona_a_pe_nao_muda_ao_mover(monkeypatch):
     origem, destino = (1, 2) if res["drivers"][1]["stops"] else (2, 1)
     after = _mover(jid, res["drivers"][origem]["stops"][0]["deliveries"][0]["id"], destino)
     assert after["zones"][0]["warning"] == aviso
+
+
+def test_zona_pesada_so_quando_a_rota_mais_longa_e_so_da_zona():
+    zona = zonegroups.ZoneSpec("Leste", np.array(LESTE), "moto", [0], None, 0.0, 0.0, "")
+
+    def rotas(restante):
+        return [{"index": 0, "total_min": 600, "stops": [1], "balanced": True, "rest_deliveries": restante},
+                {"index": 1, "total_min": 200, "stops": [1], "balanced": True, "rest_deliveries": 9}]
+
+    assert "bem mais que" in main._zone_warning(zona, True, rotas(0))
+    assert main._zone_warning(zona, True, rotas(1)) == ""      # a carga a mais é do restante
 
 
 def test_previa_divisa_e_lado_aceitam_zona_ausente():

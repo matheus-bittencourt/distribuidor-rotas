@@ -195,11 +195,11 @@ Medido na mesma máquina (1ª preparação, sem contar o download do mapa):
 | Cálculo ponta a ponta, 1400 entregas e 14 entregadores | ~48 s | 34 s |
 
 As matrizes 100×100 de carro e de pedestre (tempos e metros) saíram **idênticas** às do mapa inteiro nos
-9.900 pares testados. Cuidado: rota para fora da caixa não existe no mapa recortado, e `-Recorte` troca de
+9.900 pares testados. Os tempos de cálculo desta seção usaram a busca de 30 s, o padrão da época. Cuidado: rota para fora da caixa não existe no mapa recortado, e `-Recorte` troca de
 mapa sem apagar o antigo: para liberar ~4,9 GB em `osrm-data/`, apague `sul-latest.osrm*`, `sul-foot.osrm*` e
 `sul-foot.osm.pbf`, mantendo `sul-latest.osm.pbf` (é dele que sai o recorte).
 Medido com os 1400 endereços de teste (~960 pontos distintos) e 14 entregadores: matriz em ~30 s,
-cálculo completo em ~48 s. Em 150 pares reais, a distância por ruas deu ≈ 1,36 × a linha reta (o fator
+cálculo completo em ~48 s (busca de 30 s). Em 150 pares reais, a distância por ruas deu ≈ 1,36 × a linha reta (o fator
 1,35 da estimativa está bem calibrado) e o tempo do OSRM ≈ 0,76 × o estimado (~37 km/h médios, **sem
 trânsito**; a estimativa assume 28 km/h).
 
@@ -226,7 +226,7 @@ zona vai para ele; as demais seguem para as motos, como antes.
 - **Desligar:** a caixa "Um entregador a pé no Centro" (etapa 2) ou `PEDESTRIAN=0`.
 
 Medido com os 1400 endereços de teste e 14 entregadores: 32 entregas em 22 paradas na zona, rota a pé de
-~2h53 e ~7 km; as 14 motos ficaram com 95–101 entregas, 7h09–7h34 e 89–104 km. Cálculo completo em ~52 s.
+~2h53 e ~7 km; as 14 motos ficaram com 95–101 entregas, 7h09–7h34 e 89–104 km. Cálculo completo em ~52 s (busca de 30 s).
 
 ## Ajustar antes de enviar
 
@@ -250,7 +250,7 @@ Opcional. Em **Zonas por entregador** (etapa dos entregadores) dá para desenhar
 
 - **Zonas de hoje:** uma caixa por zona salva, com o número de entregas do dia e quem atende, mais **Todas** e **Nenhuma**. Zona desmarcada continua salva e editável, mas não entra no cálculo nem na prévia: as entregas e os entregadores dela vão para o restante. A escolha fica salva em `data/zonas.json`.
 - **Quem veio hoje:** uma caixa de presença por pessoa da lista, com a zona dela e **Sai de casa** (e **Todos presentes**). Só os presentes entram no cálculo. Todos começam presentes a cada lista enviada; a marcação sobrevive a recarregar a página e não é guardada para outro dia.
-- **Zona pesada não recebe ajuda:** as entregas de uma zona ficam com os entregadores dela mesmo que a carga fique muito acima da média; a tela avisa.
+- **Zona pesada não recebe ajuda:** as entregas de uma zona ficam com os entregadores dela mesmo que a carga fique muito acima da média. A tela avisa quando a rota mais longa da zona, só com entregas dela, passa muito da média das outras.
 - **Todos da zona faltaram:** as entregas dela vão para o restante, com o aviso `Zona "Leste": ninguém veio; 2 entregas foram para o restante.`
 
 - **Desenhar:** a zona é um polígono de qualquer formato. "Desenhar nova zona" e clique nos cantos, quantos precisar, para acompanhar ruas e divisas (clique no primeiro ponto, ou em Concluir, para fechar). "Atalho: retângulo da tela" cria um retângulo com o que está visível, só para quem não quer clicar; depois dá para ajustar.
@@ -261,7 +261,7 @@ Opcional. Em **Zonas por entregador** (etapa dos entregadores) dá para desenhar
 - **Lados par e ímpar:** com **Separar lados par e ímpar nas divisas** (desmarcado por padrão), as entregas de uma rua com a mesma paridade, até a margem de cada zona (padrão 60 m) em volta do contorno, vão juntas para o lado da divisa em que o grupo está mais "para dentro". A lista **Ruas na divisa** mostra cada lado, avisa quando a posição é **estimada** (o mapa não tem referência daquele lado) e deixa trocar; a troca fica salva em `data/zonas.json`. A zona a pé do Centro não entra. O localizador offline passou a estimar um número pelos vizinhos do mesmo lado.
 - **Precedência:** 1) a zona a pé do Centro (fixa) vence sempre: entrega dentro dela vai para o entregador a pé, mesmo que também caia numa zona desenhada (a tela avisa quantas); 2) depois, as zonas na ordem da lista (parada em duas zonas fica com a primeira, com aviso); 3) o resto vira o restante, para qualquer moto presente.
 - **Um entregador só em uma zona** (e ao menos um por zona quando a opção de exigir está marcada). Quem atende aparece como chips (toque para tirar) e se adiciona pela lista "Adicionar entregador…"; quem já está em outra zona não aparece nela. Com a opção marcada, enquanto houver zona sem entregador **Calcular rotas fica bloqueado** e a tela diz qual zona falta, e restante sem nenhuma moto presente para o cálculo com uma mensagem clara. Zona em que todos faltaram não bloqueia.
-- **Equilíbrio e resultado:** as motos de zona e as sem zona são comparadas juntas. Cada rota de zona diz quanto é de cada um ("18 da zona + 12 do restante") e a linha da zona conta só as entregas dela. As faixas e o veredito valem para as rotas de moto da divisão e olham o tempo e, quando alguma rota sai da faixa de km, o km (sem margem de km, o km sempre conta); a tela diz quais saíram. Só a rota que leva apenas entregas da própria zona põe a culpa nela ("Rota C ficou fora da faixa de km: a zona dela não permite dividir mais."); as outras só dizem que saíram ("Rotas B e D ficaram fora da faixa de km."). Ficam à parte, com barras hachuradas, as rotas a pé e as das zonas sem entregador (ex.: "4 rotas prontas (2 de moto na divisão + 1 de zona à parte + 1 a pé)"). Com zona pesada ou rota fora da faixa, o veredito não diz que as rotas estão equilibradas. Os avisos ficam num bloco recolhível quando são vários.
+- **Equilíbrio e resultado:** as motos de zona e as sem zona são comparadas juntas. Cada rota de zona diz quanto é de cada um ("18 da zona + 12 do restante") e a linha da zona conta só as entregas dela. As faixas e o veredito valem para as rotas de moto da divisão e olham o tempo e, quando alguma rota sai da faixa de km, o km (sem margem de km, o km sempre conta); a tela diz quais saíram. Só a rota que leva apenas entregas da própria zona, e fica acima da média, põe a culpa nela ("Rota C ficou fora da faixa de km: a zona dela não permite dividir mais."); as outras só dizem que saíram ("Rotas B e D ficaram fora da faixa de km."). Ficam à parte, com barras hachuradas, as rotas a pé e as das zonas sem entregador (ex.: "4 rotas prontas (2 de moto na divisão + 1 de zona à parte + 1 a pé)"). Com zona pesada ou rota fora da faixa, o veredito não diz que as rotas estão equilibradas. Os avisos ficam num bloco recolhível quando são vários.
 - **Faixa de borda (Avançado):** por zona, em metros (padrão 0). Como o endereço é a rua, uma entrega pode cair do outro lado da linha; o resumo mostra quantas paradas ficam a até 80 m do contorno para conferir.
 - **Tempo de cálculo:** as zonas de moto e o restante são resolvidos numa chamada só; rotas a pé e zonas sem entregador, à parte. Medido com `python scripts/measure_split.py` (1500 entregas fictícias em 1000 paradas, 11 motos, 3 zonas com 5 delas, "Carga parecida", ±15%), pelas ruas do pacote de mapa 2026.11.14, num Ryzen 5 3600 com 16 GB, uma medição de cada. A versão anterior buscava a divisão por 30 s; o padrão agora é 15 s (`SOLVER_SECONDS` muda):
 
@@ -329,7 +329,7 @@ A fonte é a **Bahnschrift** (já vem no Windows); em outros sistemas cai para u
   (recorte do Sul do Brasil) resolve; o app precisaria de Docker, que não está instalado nesta máquina.
 - **Igualar custa km no total.** Numa medição anterior, quando as entregas também eram igualadas, com 1400 entregas reais e 14 entregadores saindo do mesmo ponto:
   agrupar por manchas de bairro deixa km 33–120, entregas 90–112 e tempo 5,3–8,7 h (soma ~750 km); igualar só
-  os km deixa entregas de 8 a 170; o método atual (km prioritário, 100%) deixa km 79–86 (9%), entregas 97–103
+  os km deixa entregas de 8 a 170; o método da época (km prioritário, 100%) deixa km 79–86 (9%), entregas 97–103
   (6%) e tempo 7,1–7,3 h (3%), mas com ~1140 km no total (+50%) e rotas que se cruzam pela cidade, porque quem
   moraria perto passa a rodar mais para igualar. Intensidades menores trocam equilíbrio por menos km.
 - **Tolerância na diferença de km (padrão: ±15%).** Em branco, o app tenta igualar os km. Com um valor (ex.: ±30%),

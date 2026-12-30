@@ -778,13 +778,15 @@ def _zone_warning(zone: zonegroups.ZoneSpec, shared: bool, drivers: list[dict]) 
     def hours(minutes):
         return str(round(minutes / 60, 1)).replace(".", ",")
 
-    longest = max((d["total_min"] for d in drivers if d["index"] in zone.drivers), default=0)
+    top = max((d for d in drivers if d["index"] in zone.drivers), key=lambda d: d["total_min"], default=None)
+    longest = top["total_min"] if top else 0
     others = [d["total_min"] for d in drivers if d["balanced"] and d["stops"] and d["index"] not in zone.drivers]
     if zone.profile == "pe" and longest > SETTINGS.pedestrian_max_hours * 60:
         limit = f"{SETTINGS.pedestrian_max_hours:g}".replace(".", ",")
         return (f"A rota mais longa a pé leva cerca de {hours(longest)} h, acima de {limit} h. "
                 "Coloque mais entregadores nesta zona.")
-    if shared and others and longest > 1.3 * (sum(others) / len(others)):
+    # rota que já leva restante não é culpa da zona: a desigualdade fica só no veredito
+    if shared and others and longest > 1.3 * (sum(others) / len(others)) and not top["rest_deliveries"]:
         return (f"As rotas desta zona levam até {hours(longest)} h, bem mais que as "
                 f"{hours(sum(others) / len(others))} h médias dos outros entregadores. Considere mais entregadores nela.")
     return ""

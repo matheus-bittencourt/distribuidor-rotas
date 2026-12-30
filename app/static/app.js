@@ -927,7 +927,7 @@ async function solve() {
   const t0 = Date.now();
   // só as rotas a pé e as zonas sem ninguém têm cálculo à parte: o resto é resolvido junto
   const apart = zonesPayload().filter((z) => !z.absent && (z.profile === "pe" || !z.drivers.length)).length;
-  const budget = (state.cfg.solver_seconds || 15) + 15 + 10 * apart;
+  const budget = (state.cfg.solver_seconds || 15) + 15 + 10 * apart + Math.round(state.okCount / 50);
   // O contador muda a cada segundo na tela; o leitor de tela ouve só o início e o fim.
   ["s2status", "empty-busy"].forEach((id) => $(id).setAttribute("aria-live", "off"));
   announce(`Calculando as rotas. Costuma levar até ${budget} segundos.`);
@@ -1336,6 +1336,7 @@ function outliers(dr, spreads, kmCounts, usedPreset) {
   const idx = dr.map((_, i) => i).filter((i) => dr[i].count);
   const hi = idx.reduce((a, i) => (val(dr[i]) > val(dr[a]) ? i : a), idx[0]);
   const lo = idx.reduce((a, i) => (val(dr[i]) < val(dr[a]) ? i : a), idx[0]);
+  if (hi === lo) return null;   // só uma rota com entregas (ou todas iguais nisto): não há quem comparar
   const who = (i) => el("button", { class: "link", onclick: () => focusRoute(state.result.drivers.indexOf(dr[i])), "aria-label": `Destacar a rota de ${dr[i].label} no mapa` }, dr[i].label);
   const p = el("p", { class: "outliers" }, "Mais carregado: ", who(hi), ` (${fmt(val(dr[hi]))}) · mais leve: `, who(lo), ` (${fmt(val(dr[lo]))}).`);
   if (usedPreset && usedPreset !== "carga") {
@@ -1391,7 +1392,7 @@ function renderResult(r, opts = {}) {
     ...((r.traffic || 1) > 1 ? [`deslocamento das motos com +${Math.round((r.traffic - 1) * 100)}% de trânsito`] : []),
     `${pct(r.zone_purity)} das paradas ficam na zona principal do entregador`,
   ];
-  const leftover = dr.find((d) => d.leftover);   // sobra sem ninguém livre
+  const leftover = dr.find((d) => d.leftover);   // sobra sem nenhuma moto
   const apart = dr.filter((d) => !d.balanced), outside = apart.length;
   const zoneApart = apart.filter((d) => d.group && d !== leftover).length;
   // rota de zona criada sem entregador que já ganhou nome em "Quem leva?" deixa de ser "sem entregador"
@@ -1449,7 +1450,7 @@ function renderResult(r, opts = {}) {
     ...outOfBandTexts(r).map((t) => el("p", { class: "alert-line" }, icon("alert"), " ", t)),
     ...(eq.length > 1 ? [el("p", { class: `verdict ${verdictKind}` }, verdictKind === "ok" ? icon("check") : icon("alert"), " ",
       `Rotas ${outside ? "da divisão " : ""}${verdictWord}. Diferença entre a menor e a maior: tempo ${spreads.tempo}% · km ${spreads.km}%.`)] : []),
-    ...(eq.length > 1 && worst > 15 ? [outliers(eq, spreads, kmCounts, usedPreset)] : []),
+    ...(eq.length > 1 && worst > 15 ? [outliers(eq, spreads, kmCounts, usedPreset)].filter(Boolean) : []),
     ...(r.stamp_failed?.length ? [el("p", { class: "alert-line" }, icon("alert"), " ", unstampedText(r.stamp_failed))] : []),
     el("p", { class: "alert-line", id: "summary-out", hidden: "" }),
     ...(r.risk?.areas ? [el("p", { class: "hint" }, r.risk.avoided
@@ -1543,10 +1544,12 @@ function zoneSplit(d) {
   if (!own) return `${rest} do restante, nenhuma da zona`;
   return `${own} da zona` + (rest ? ` + ${rest} do restante` : "");
 }
-// Rotas fora da faixa de km. Só a rota só de zona pode pôr a culpa nela (a mesma regra do servidor).
+// Rotas fora da faixa de km. Só a rota só de zona, acima da média, pode pôr a culpa nela.
 function outOfBandTexts(r) {
   const out = r.drivers.filter((d) => r.out_of_band.includes(d.route));
-  const zoned = (d) => !!d.group && d.zone_deliveries > 0 && d.rest_deliveries === 0;
+  const loaded = r.drivers.filter((d) => d.balanced && d.deliveries);
+  const mean = loaded.reduce((a, d) => a + d.km, 0) / loaded.length;
+  const zoned = (d) => !!d.group && d.zone_deliveries > 0 && d.rest_deliveries === 0 && d.km > mean;
   return [true, false].flatMap((byZone) => {
     const codes = out.filter((d) => zoned(d) === byZone).map((d) => d.route);
     if (!codes.length) return [];

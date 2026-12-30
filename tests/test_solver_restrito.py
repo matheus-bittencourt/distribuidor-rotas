@@ -327,3 +327,13 @@ def test_varias_zonas_longe_nao_se_escondem_umas_das_outras(monkeypatch):
     ref = run()
     km, km_ref = (sum(map(sum, x.leg_meters)) for x in (r, ref))
     assert _ok(r, allowed) and km <= 1.05 * km_ref, km / km_ref
+
+
+@pytest.mark.parametrize("km_tolerance", [None, 0.15])
+@pytest.mark.parametrize("by", ["km", "time", "stops"])
+def test_tudo_no_ponto_de_chegada_nao_move_para_quem_nao_pode(by, km_tolerance):
+    """Sem distância nem tempo parado as médias são zero, e um objetivo NaN não pode aplicar um movimento."""
+    allowed = np.array([[True, False, True]] * 5 + [[False, True, False]])
+    r = solve(np.tile(DEPOT, (6, 1)), np.tile(DEPOT, (3, 1)), DEPOT, _matriz, 0, 1.0, 4, balance_by=by,
+              km_tolerance=km_tolerance, allowed=allowed)
+    assert _ok(r, allowed), r.routes

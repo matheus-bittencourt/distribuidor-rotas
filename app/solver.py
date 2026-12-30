@@ -259,7 +259,7 @@ def _rebalance(routes, k, n, depot, dist, travel, service, dels, weights, zone_i
     km_in = np.ones(k) if km_skip is None else 1.0 - km_skip      # 0 = fora da faixa de km
 
     def km_mean():
-        return km.mean() if km_skip is None else (km * km_in).sum() / max(km_in.sum(), 1.0)
+        return max(km.mean() if km_skip is None else (km * km_in).sum() / max(km_in.sum(), 1.0), 1e-9)
 
     def fm(S1, S2):                       # soma de (m_v/média - 1)^2 a partir de S1 = soma e S2 = soma dos quadrados
         return k * k * S2 / np.maximum(S1 * S1, 1e-9) - k
@@ -343,7 +343,7 @@ def _rebalance(routes, k, n, depot, dist, travel, service, dels, weights, zone_i
                     if best is None or f[i] < best[0]:
                         best = (float(f[i]), a, b, int(st[i]), int(pos[i]), float(ka[i]), float(kb[i]), float(ta[i]), float(tb[i]),
                                 float(da[i]), float(db[i]))
-        if best is None or best[0] >= f0 - 1e-6:
+        if best is None or not best[0] < f0 - 1e-6:
             break
         _, a, b, stop, pos, ka, kb, ta, tb, da, db = best
         paths[a].remove(stop)
