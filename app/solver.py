@@ -2,7 +2,8 @@
 
 Problema: cada entregador sai do PRÓPRIO ponto de partida e todos terminam no MESMO ponto final; o custo é
 tempo de deslocamento + tempo parado. O que se quer igualar entre os entregadores é a CARGA: km rodados,
-entregas e tempo ao mesmo tempo (o critério escolhido ganha peso maior).
+entregas e tempo ao mesmo tempo (o critério escolhido ganha peso maior). Com o km em faixa, o número de
+entregas não pesa (salvo ao igualar por paradas): ele já aparece no tempo parado.
 
 Etapas:
   1. Setores: as paradas são agrupadas em "fatias de pizza" a partir do ponto de partida (k-means balanceado
@@ -16,7 +17,9 @@ Etapas:
   5. Cada rota é reordenada.
 
 Com `allowed` (quem pode levar cada parada, para zonas protegidas), as etapas 1 e 2 são feitas por grupo de
-paradas com os mesmos permitidos e a redistribuição nunca passa uma parada a quem não pode levá-la.
+paradas com os mesmos permitidos e a redistribuição nunca passa uma parada a quem não pode levá-la. Zona
+pesada (só as suas paradas já passam da média) é igualada à parte: não recebe o restante e não entra na média
+dos outros, que senão alongariam as próprias rotas à toa.
 
 Medido (1400 entregas reais de Porto Alegre, 14 entregadores, mesma partida): agrupar por manchas de bairro
 deixava km 33-120, entregas 90-112 e tempo 5,3-8,7 h; igualar só km deixava entregas de 8 a 170. Esta
@@ -31,6 +34,7 @@ from dataclasses import dataclass
 import numpy as np
 from ortools.constraint_solver import pywrapcp, routing_enums_pb2
 from scipy.optimize import linear_sum_assignment
+from scipy.sparse.csgraph import connected_components
 
 from .matrix import estimated_dist_m
 
@@ -51,6 +55,7 @@ ADAPT_ITERS = 12            # rodadas de ajuste da largura das fatias
 POLAR_BETA = 0.25           # quanto da posição real (além do ângulo) entra no agrupamento em fatias
 MAX_ZONE_WEIGHT = 0.15      # a zona nunca pesa mais que 15% (limite pedido: a carga vem antes)
 KM_GROWTH_PEN = 6.0           # penalidade pelo aumento do km total, x (1 - balance): 100% = sem penalidade
+START_SHARE = 0.5           # o restante começa só com quem tem zonas até esta fração da média
 ZONE_PEN_AT_MAX = 0.06      # penalidade por parada fora da zona de origem, no peso máximo de zona
 
 
@@ -220,14 +225,14 @@ def _sectors(idx, drivers, stop_latlon, depot_latlon, travel, dist, service, del
 
 
 def _rebalance(routes, k, n, depot, dist, travel, service, dels, weights, zone_idx=None, zone_pen=0.0,
-               max_iters=1500, km_growth_pen=0.0, km_band=None, allowed=None):
+               max_iters=1500, km_growth_pen=0.0, km_band=None, allowed=None, drivers=None):
     """Move paradas da rota mais sobrecarregada para as folgadas, medindo o efeito REAL (custo de remover e de
     inserir na melhor posição) em km, entregas e tempo de cada rota. Minimiza a soma dos desvios quadrados
     relativos de cada medida, ponderados por `weights` = (km, entregas, tempo) + uma penalidade pequena por
     parada fora da zona "de origem" do entregador. `allowed` (paradas, entregadores): quem pode receber cada
-    parada."""
+    parada. `drivers`: de quem é cada rota (padrão: 0..k-1), para igualar só parte dos entregadores."""
     wk, wd, wt = weights
-    paths = [[n + v, *routes[v], depot] for v in range(k)]
+    paths = [[n + d, *routes[v], depot] for v, d in enumerate(range(k) if drivers is None else drivers)]
     km = np.array([dist[p[:-1], p[1:]].sum() / 1000 for p in paths])
     km0 = max(km.sum(), 1e-9)   # km total antes de redistribuir: referência da penalidade de crescimento
     tr = np.array([travel[p[:-1], p[1:]].sum() for p in paths], dtype=float)
@@ -332,6 +337,17 @@ def _rebalance(routes, k, n, depot, dist, travel, service, dels, weights, zone_i
     return [p[1:-1] for p in paths], moves
 
 
+def _zone_load(allowed: np.ndarray, service: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+    """(tempo parado que as zonas dão a cada um, como fração da média de todos; grupos de entregadores ligados
+    por zonas em que essa fração, na média do grupo, passa de 1)."""
+    restricted = ~allowed.all(1)
+    who, secs = allowed[restricted], service[restricted]
+    _, comp = connected_components(who.T.astype(int) @ who.astype(int), directed=False)
+    share = (who * (secs / who.sum(1))[:, None]).sum(0) / max(service.sum() / allowed.shape[1], 1e-9)
+    load = np.bincount(comp, share) / np.bincount(comp)
+    return share, [np.flatnonzero(comp == c) for c in np.flatnonzero(load > 1)]
+
+
 def solve(
     stop_latlon: np.ndarray,
     starts_latlon: np.ndarray,
@@ -353,8 +369,9 @@ def solve(
     """balance_by: critério que pesa mais ao igualar a carga — "km" (distância rodada), "time" (tempo de rota)
     ou "stops" (quantidade de paradas); os outros dois continuam entrando com peso menor. `balance` (0..1) é
     até onde ir: 0 = só agrupar por proximidade; 1 = redistribuir até igualar. `zone_weight` é limitado a
-    MAX_ZONE_WEIGHT. open_end: a rota não volta (o trecho até o ponto final não custa nada). stop_service: tempo parado em cada ponto (s). stop_deliveries: entregas em cada ponto. allowed: booleana (paradas, entregadores), quem
-    pode levar cada parada (ao menos um por linha); sem ela, todos podem."""
+    MAX_ZONE_WEIGHT. open_end: a rota não volta (o trecho até o ponto final não custa nada). stop_service:
+    tempo parado em cada ponto (s). stop_deliveries: entregas em cada ponto. allowed: booleana (paradas,
+    entregadores), quem pode levar cada parada (ao menos um por linha); sem ela, todos podem."""
     if balance_by not in BALANCE_MODES:
         raise ValueError(f"balance_by deve ser um de {BALANCE_MODES}")
     t0 = time.monotonic()
@@ -398,25 +415,37 @@ def solve(
         return _sectors(idx, drivers, stop_latlon, depot_latlon, travel, dist, service, dels, adapt, balance,
                         zone_idx, zone_centers, zw)
 
+    teams = [np.arange(k)]                  # quem é igualado entre si
     if allowed is None:
         assigned = sectors(np.arange(n), list(range(k)))
     else:   # um grupo por conjunto igual de permitidos, cada um repartido entre os seus
+        share, heavy = _zone_load(allowed, service[:n])
+        others = np.setdiff1d(teams[0], np.concatenate([teams[0][:0], *heavy]))
+        teams = [others, *heavy]
         sets, group = np.unique(allowed, axis=0, return_inverse=True)
         group = group.ravel()
         parts = [[np.empty(0, dtype=int)] for _ in range(k)]
-        free = np.flatnonzero(~sets[~sets.all(1)].any(0))      # quem não está em nenhum conjunto restrito
-        rest = np.empty(0, dtype=int)
-        for g, who in enumerate(sets):
-            idx = np.flatnonzero(group == g)
-            if not who.all():
-                drivers = np.flatnonzero(who)
-            elif free.size:
-                drivers = free
-            else:
-                rest = idx
-                continue
+        rest = np.empty(0, dtype=int)       # o grupo que todos podem levar
+
+        def give(idx, drivers):
             for d, got_d in sectors(idx, [int(d) for d in drivers]).items():
                 parts[d].append(got_d)
+
+        for g, who in enumerate(sets):
+            idx = np.flatnonzero(group == g)
+            if who.all():
+                rest = idx
+            else:
+                give(idx, np.flatnonzero(who))
+        if rest.size:
+            if balance > 0:   # quem tem folga de sobra; sem ninguém assim, todos menos as zonas pesadas
+                slack = others[share[others] <= START_SHARE]
+                slack = slack if slack.size else others
+            else:             # sem redistribuição: só quem não está em nenhum conjunto restrito
+                slack = np.flatnonzero(~sets[~sets.all(1)].any(0))
+            if slack.size:
+                give(rest, slack)
+                rest = rest[:0]
         assigned = {v: np.concatenate(parts[v]) for v in range(k)}
         if rest.size:   # sem ninguém livre: cada parada vai para quem já passa mais perto (partida ou parada)
             near = np.array([travel[np.ix_([n + v, *assigned[v]], rest)].min(0) for v in range(k)])
@@ -434,11 +463,16 @@ def solve(
         moves = 0
         for mult in REFINE_STEPS:
             w = weights if km_tolerance is not None else (weights[0] * mult, weights[1], weights[2]) if balance_by == "km" else                 (weights[0], weights[1], weights[2] * mult) if balance_by == "time" else (weights[0], weights[1] * mult, weights[2])
-            routes, m = _rebalance(routes, k, n, depot, dist, travel, service, dels, w, zone_idx, pen,
-                                   max_iters=max(600, 2 * n),
-                                   km_growth_pen=KM_GROWTH_PEN * (1 - balance) + tie_pen,
-                                   km_band=km_tolerance, allowed=allowed)
-            moves += m
+            for team in teams:
+                if len(team) < 2:
+                    continue
+                got_team, m = _rebalance(
+                    [routes[v] for v in team], len(team), n, depot, dist, travel, service, dels, w, zone_idx, pen,
+                    max_iters=max(600, 2 * n), km_growth_pen=KM_GROWTH_PEN * (1 - balance) + tie_pen,
+                    km_band=km_tolerance, allowed=None if allowed is None else allowed[:, team], drivers=team)
+                for v, route in zip(team, got_team):
+                    routes[v] = route
+                moves += m
             # reordena a cada passada: o km "de verdade" depois do TSP é o que a próxima passada deve igualar
             routes = [_order_open_path(cost, n + v, [int(x) for x in routes[v]], depot, per_cluster) for v in range(k)]
         status = f"ok ({moves} paradas redistribuídas)"

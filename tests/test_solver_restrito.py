@@ -2,6 +2,7 @@
 import numpy as np
 import pytest
 
+import app.solver as S
 from app.matrix import estimated_dist_m, estimated_matrix
 from app.solver import _rebalance, solve
 
@@ -69,10 +70,32 @@ def test_zona_protegida_e_zona_leve_recebe_restante():
 
 def test_zona_pesada_de_dois_nao_impede_o_equilibrio_dos_outros():
     # 0 e 1 dividem 160 paradas; 2, 3 e 4 dividem 60 de restante, 50 delas perto do 2
-    r, allowed = _run(zonas={(0, 1): 160}, resto=60, k=5, perto_do=2)
+    r, allowed = _run(zonas={(0, 1): 160}, resto=60, k=5, perto_do=2, balance=1.0)
     t = _tempos(r)
     assert _ok(r, allowed) and all(set(r.routes[v]) <= set(range(160)) for v in (0, 1))
     assert max(t[2:]) / min(t[2:]) < 1.35, t
+
+
+def test_zona_pesada_com_carga_parecida_nao_piora_os_livres():
+    # o mesmo mapa em "Carga parecida": os três livres não ficam piores do que calculados sozinhos
+    pts, starts, allowed = _mapa({(0, 1): 160}, 60, 5, perto_do=2)
+    junto = solve(pts, starts, DEPOT, _matriz, 120, 1.0, 8, km_tolerance=0.15, allowed=allowed)
+    sozinhos = solve(pts[160:], starts[2:], DEPOT, _matriz, 120, 1.0, 8, km_tolerance=0.15)
+
+    def medidas(r):        # razão de tempo e km total das três últimas rotas
+        t = _tempos(r)[-3:]
+        return max(t) / min(t), sum(map(sum, r.leg_meters[-3:]))
+
+    (razao, km), (razao_ref, km_ref) = medidas(junto), medidas(sozinhos)
+    assert _ok(junto, allowed) and razao <= 1.05 * razao_ref and km <= 1.05 * km_ref, (razao, razao_ref, km, km_ref)
+
+
+def test_zona_pouco_acima_da_media():
+    # 0 tem 44 paradas de zona, média 40 por pessoa: fica só com a zona e os outros dois se equilibram
+    r, allowed = _run(zonas={0: 44}, resto=76, k=3, balance=1.0)
+    t = _tempos(r)
+    assert _ok(r, allowed) and sorted(r.routes[0]) == list(range(44))
+    assert max(t[1:]) / min(t[1:]) < 1.35, t
 
 
 def test_redistribuicao_passa_do_primeiro_bloco_de_origens():
@@ -141,3 +164,74 @@ def test_menos_paradas_que_entregadores_e_entregador_sem_parada(balance):
 def test_faixa_de_km_vale_quando_as_zonas_permitem():
     r, allowed = _run(zonas={0: 10, 1: 10}, resto=180, k=5, by="km", km_tolerance=0.15, balance=1.0)
     assert _ok(r, allowed) and _desvio_km(r) <= 0.18, _desvio_km(r)
+
+
+@pytest.mark.parametrize("pesada", [160, 240])
+def test_zona_pesada_nao_faz_os_livres_rodarem_a_mais(pesada):
+    # a zona de 0 e 1 não pode ceder paradas: os outros três não rodam mais do que se fossem calculados sozinhos
+    pts, starts, allowed = _mapa({(0, 1): pesada}, 60, 5)
+    junto = solve(pts, starts, DEPOT, _matriz, 120, 1.0, 6, km_tolerance=0.15, allowed=allowed)
+    sozinhos = solve(pts[pesada:], starts[2:], DEPOT, _matriz, 120, 1.0, 6, km_tolerance=0.15)
+    km = sum(sum(m) for m in junto.leg_meters[2:])
+    ref = sum(sum(m) for m in sozinhos.leg_meters)
+    assert _ok(junto, allowed) and km <= 1.15 * ref, km / ref
+    t = _tempos(junto)
+    assert max(t[:2]) / min(t[:2]) < 1.1, t      # os dois da zona continuam equilibrados entre si
+
+
+def test_um_livre_com_muitas_zonas_leves_nao_comeca_com_quase_tudo():
+    # 7 com zona de 8 paradas e 1 livre: o restante é de todos; referência: o mesmo mapa sem restrição
+    rng = np.random.default_rng(4)
+    n, k = 300, 8
+    starts = rng.uniform([-30.10, -51.23], [-29.99, -51.13], (k, 2))
+    pts = rng.uniform([-30.10, -51.23], [-29.99, -51.13], (n, 2))
+    allowed = np.ones((n, k), dtype=bool)
+    for v in range(k - 1):
+        zona = slice(8 * v, 8 * v + 8)
+        pts[zona] = starts[v] + rng.normal(0, 0.005, (8, 2))
+        allowed[zona] = np.arange(k) == v
+    run = lambda a: solve(pts, starts, DEPOT, _matriz, 120, 1.0, 8, km_tolerance=0.15, allowed=a)
+    r, ref = run(allowed), run(None)
+    km, km_ref = (sum(map(sum, x.leg_meters)) for x in (r, ref))
+    assert _ok(r, allowed) and km <= 1.15 * km_ref, km / km_ref
+
+
+def test_equilibrio_zero_sem_ninguem_livre_vai_por_proximidade():
+    pts, starts, allowed = _mapa({0: 10, 1: 10}, 30, 2)
+    r = solve(pts, starts, DEPOT, _matriz, 120, 0.0, 4, allowed=allowed)
+    travel = _matriz(np.vstack([pts, starts, DEPOT]))[0]
+    n = len(pts)
+    ancoras = [[n + v, *np.flatnonzero(~allowed[:, 1 - v])] for v in range(2)]     # partida e zona de cada um
+    for i in range(20, n):
+        perto = min((0, 1), key=lambda v: travel[ancoras[v], i].min())
+        assert i in r.routes[perto], i
+
+
+@pytest.mark.parametrize("by,fatias,faixa", [("stops", (0.25, 1.0, 1.0), (6.0, 1.0, 1.0)),
+                                             ("km", (0.25, 0.0, 1.0), (6.0, 0.0, 1.0))])
+def test_pesos_da_faixa_por_criterio(by, fatias, faixa, monkeypatch):
+    usados = {"_sectors": set(), "_rebalance": set()}
+    for nome in usados:
+        def espia(*a, _nome=nome, _original=getattr(S, nome), **kw):
+            usados[_nome].add(tuple(a[8]))
+            return _original(*a, **kw)
+        monkeypatch.setattr(S, nome, espia)
+    pts, starts, allowed = _mapa({0: 10}, 30, 3)
+    solve(pts, starts, DEPOT, _matriz, 120, 1.0, 4, balance_by=by, km_tolerance=0.15, allowed=allowed)
+    assert usados == {"_sectors": {fatias}, "_rebalance": {faixa}}
+
+
+@pytest.mark.parametrize("da_zona,quem_comeca", [(3, [0, 1, 2]), (9, [1, 2])])
+def test_quem_ja_tem_a_zona_quase_na_media_nao_comeca_com_o_restante(da_zona, quem_comeca, monkeypatch):
+    # 30 paradas e 3 entregadores (média 10): com 3 na zona o 0 tem folga; com 9 não começa com o restante
+    repartidos = []
+    original = S._sectors
+
+    def espia(idx, drivers, *a, **kw):
+        repartidos.append((len(idx), list(drivers)))
+        return original(idx, drivers, *a, **kw)
+
+    monkeypatch.setattr(S, "_sectors", espia)
+    pts, starts, allowed = _mapa({0: da_zona}, 30 - da_zona, 3)
+    r = solve(pts, starts, DEPOT, _matriz, 120, 1.0, 4, allowed=allowed)
+    assert _ok(r, allowed) and (30 - da_zona, quem_comeca) in repartidos, repartidos
