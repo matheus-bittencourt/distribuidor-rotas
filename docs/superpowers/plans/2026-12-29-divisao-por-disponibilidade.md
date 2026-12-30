@@ -504,7 +504,7 @@ Medido em 2026-12-29, com os pesos trocados só num script temporário (hoje →
 A cidade desigual não chega a ±15% nem com os pesos atuais. Por isso, não exigir a faixa nela.
 
 - [ ] **Step 2:** Rodar os dois arquivos. Esperado: FAIL.
-- [ ] **Step 3: Pesos.** `BAND_WEIGHTS = (6.0, 0.0, 1.0)` e `BAND_ADAPT_WEIGHTS = (0.25, 0.0, 1.0)`; com `balance_by="stops"`, valem os atuais. Nova constante `KM_TIE_PEN = 0.2`, somada a `km_growth_pen` quando há faixa de km: desempata pelo menor km total.
+- [ ] **Step 3: Pesos.** `BAND_WEIGHTS = (6.0, 0.0, 1.0)` e `BAND_ADAPT_WEIGHTS = (0.25, 1.0, 1.0)` (corrigido depois: com 0,0 para entregas, a cidade desigual começava de uma divisão ruim); com `balance_by="stops"`, valem os atuais. Nova constante `KM_TIE_PEN = 0.2`, somada a `km_growth_pen` quando há faixa de km: desempata pelo menor km total.
 - [ ] **Step 4: Solução inicial.** Extrair as etapas 1 e 2 de `solve` para `_sectors(idx, drivers, ...) -> dict[int, np.ndarray]`. Com `allowed=None`, uma chamada com tudo, como hoje. Com restrição: um grupo por conjunto igual de permitidos, cada um repartido entre os seus. O grupo "todos podem" vai para quem não está em nenhum conjunto restrito. Se não houver ninguém assim, cada parada vai para quem tem a partida ou uma parada já atribuída com menor tempo de deslocamento.
 - [ ] **Step 5: Redistribuição.** `_rebalance(..., allowed=None)`: destino proibido vale infinito. Só é origem a rota com alguma parada que outra pessoa pode levar. Examinar as origens da mais carregada para a mais leve, em blocos de `max(3, k // 3)`; se o bloco não trouxer melhora, passar ao seguinte; parar só quando nenhuma origem melhorar.
 - [ ] **Step 6:** Rodar os dois arquivos e `tests/test_solver.py`. Esperado: PASS.

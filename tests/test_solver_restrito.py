@@ -208,8 +208,9 @@ def test_equilibrio_zero_sem_ninguem_livre_vai_por_proximidade():
 
 
 @pytest.mark.parametrize("by,fatias,faixa", [("stops", (0.25, 1.0, 1.0), (6.0, 1.0, 1.0)),
-                                             ("km", (0.25, 0.0, 1.0), (6.0, 0.0, 1.0))])
+                                             ("km", (0.25, 1.0, 1.0), (6.0, 0.0, 1.0))])
 def test_pesos_da_faixa_por_criterio(by, fatias, faixa, monkeypatch):
+    # em "km" as entregas só contam na largura inicial das fatias, nunca na redistribuição
     usados = {"_sectors": set(), "_rebalance": set()}
     for nome in usados:
         def espia(*a, _nome=nome, _original=getattr(S, nome), **kw):
