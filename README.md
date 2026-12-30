@@ -121,12 +121,13 @@ não conta como em branco.
   mudança.
 - **Intimações de fora:** **Intimações fora das rotas (PDF, nova aba)** nunca trava; as não lidas pendentes, mesmo
   as que vão separadas, saem no grupo **NÃO LIDAS**, com folha separadora.
-- **Capa e frente e verso:** no PDF de uma rota e no de todas, cada rota começa por uma capa com o código da rota, quem
-  leva (ou uma linha para escrever, na rota sem entregador), a zona, a contagem de entregas e paradas e a hora do
+- **Capa e frente e verso:** no PDF de uma rota e no de todas, cada rota começa por uma capa com o código da rota,
+  quem leva (ou uma linha para escrever, na rota sem entregador), a zona, a contagem de entregas e paradas e a hora do
   cálculo; nenhum dado de devedor. Quando o maço tem outro número de intimações que a contagem (entrega que veio só da
-  planilha), a capa diz quantas há nele. Nome longo sai em duas linhas e, se nem assim couber, cortado com “…”. A capa sai mesmo com a numeração dos envelopes desligada. Para a impressão frente e
-  verso, a capa, a folha separadora e a intimação com número ímpar de páginas ganham um verso em branco, no PDF das
-  rotas e no de fora (no **ver no PDF**, não).
+  planilha), a capa diz quantas há nele. Nome longo sai em duas linhas e, se nem assim couber, cortado com “…”. A capa
+  sai mesmo com a numeração dos envelopes desligada. Para a impressão frente e verso, a capa, a folha separadora e a
+  intimação com número ímpar de páginas ganham um verso em branco, no PDF das rotas e no de fora (no **ver no PDF**,
+  não).
 
 ## Como cada requisito foi tratado
 
