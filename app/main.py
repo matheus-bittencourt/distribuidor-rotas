@@ -113,6 +113,7 @@ class ZoneIn(BaseModel):
     start: PointIn = PointIn()                                                # ponto de partida da zona (opcional)
     edge_m: float = Field(0.0, ge=0, le=500)                                  # faixa em volta do contorno
     parity_m: float = Field(60.0, ge=0, le=200)                               # margem da divisão par/ímpar
+    absent: bool = False                  # tem nomes definidos, mas ninguém veio: as entregas vão para o restante
 
 
 class SideRuleIn(BaseModel):
@@ -707,14 +708,21 @@ def _resolve(point: PointIn, geocoder, fallback: tuple[float, float] | None = No
     return fallback
 
 
+def _absent(z: ZoneIn) -> bool:
+    return z.absent and not z.drivers      # com alguém na lista, a zona não está ausente
+
+
 def _zone_specs(req: SolveIn, geocoder=None) -> list[zonegroups.ZoneSpec]:
-    """Zonas desenhadas do pedido, validadas. Com `geocoder`, também localiza o ponto de saída dos grupos a pé."""
+    """Zonas desenhadas do pedido, validadas. Com `geocoder`, também localiza o ponto de saída de cada uma.
+    As zonas ausentes ficam de fora: por isso as posições daqui não são as de `req.zones`."""
     k = len(req.drivers)
     out, used = [], set()
     for n, z in enumerate(req.zones, start=1):
         name = z.name.strip() or f"Zona {n}"
         if any(not (-90 <= la <= 90 and -180 <= lo <= 180) for la, lo in z.polygon):
             raise ValueError(f"Zona \"{name}\": contorno com coordenadas inválidas.")
+        if _absent(z):
+            continue
         if not z.drivers and req.require_drivers:
             raise ValueError(f"Zona \"{name}\": escolha ao menos um entregador para ela.")
         for d in z.drivers:
@@ -729,8 +737,31 @@ def _zone_specs(req: SolveIn, geocoder=None) -> list[zonegroups.ZoneSpec]:
             if start is None:
                 raise ValueError(f"Zona \"{name}\": não foi possível localizar o ponto de partida.")
         out.append(zonegroups.ZoneSpec(name, np.array(z.polygon, dtype=float), z.profile, list(z.drivers), start, z.edge_m,
-                                       z.parity_m if req.parity else 0.0))
+                                       z.parity_m if req.parity else 0.0, z.start.address or ""))
     return out
+
+
+def _absent_warnings(req: SolveIn, visits, stop_xy, rest_idx) -> list[str]:
+    """Aviso de cada zona em que ninguém veio: quantas entregas de dentro do contorno ficaram no restante."""
+    out = []
+    for n, z in enumerate(req.zones, start=1):
+        if not _absent(z):
+            continue
+        inside = zonegroups.inside_polygon(stop_xy, np.array(z.polygon, dtype=float), z.edge_m)
+        count = sum(len(visits[j]) for j in rest_idx if inside[j])
+        if count:
+            went = "entrega foi" if count == 1 else "entregas foram"
+            out.append(f"Zona \"{z.name.strip() or f'Zona {n}'}\": ninguém veio; {count} {went} para o restante.")
+    return out
+
+
+def _out_of_band(drivers: list[dict], tolerance: float | None) -> list[str]:
+    """Códigos das rotas da divisão única (e com entregas) cujo km foge da faixa em torno da média delas."""
+    loaded = [d for d in drivers if d["balanced"] and d["deliveries"]]
+    if tolerance is None or not loaded:
+        return []
+    mean = sum(d["km"] for d in loaded) / len(loaded)
+    return [d["route"] for d in loaded if abs(d["km"] - mean) > tolerance * mean]
 
 
 def _number(drivers: list[dict]) -> None:
@@ -879,7 +910,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
         time_limit = req.time_limit or SETTINGS.solver_seconds
 
         # Zonas: a zona a pé do Centro vem primeiro; depois as zonas desenhadas (cada uma com seu grupo de
-        # entregadores); o resto vai para os entregadores livres (os que não estão em nenhuma zona).
+        # entregadores); o restante vai para qualquer entregador de moto, com ou sem zona.
         ped_on = SETTINGS.pedestrian and req.pedestrian.enabled
         specs = _zone_specs(req, geocoder)
         labels, zone_warnings, sides = _zone_labels(req, specs, visits, stop_xy)
@@ -888,13 +919,14 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 for s in visits[j]:
                     s.zone = z.name
         walk_idx, rest_idx = np.flatnonzero(labels == zonegroups.BUILTIN), np.flatnonzero(labels == zonegroups.FREE)
-        zoned = {d for z in specs for d in z.drivers}
-        free_drivers = [i for i in range(len(req.drivers)) if i not in zoned]
+        walkers = {d for z in specs if z.profile == "pe" for d in z.drivers}
+        motos = [i for i in range(len(req.drivers)) if i not in walkers]
+        zone_warnings += _absent_warnings(req, visits, stop_xy, rest_idx)
         if req.require_drivers and not req.drivers:
             raise ValueError("Informe pelo menos um entregador ou desmarque \"Exigir entregador em todas as zonas\".")
-        if rest_idx.size and not free_drivers and req.require_drivers:
-            raise ValueError("Há entregas fora das zonas e todos os entregadores estão em zonas. "
-                             "Deixe ao menos um entregador livre ou desenhe uma zona para o resto.")
+        if rest_idx.size and not motos and req.require_drivers:
+            raise ValueError("Há entregas fora das zonas e nenhum entregador de moto. "
+                             "Deixe ao menos um entregador fora das zonas a pé ou desenhe uma zona para o resto.")
         walk_start, walk_addr = None, ""
         if walk_idx.size:
             ps = req.pedestrian.start
@@ -906,7 +938,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 dlat, dlon, walk_addr = pedestrian.default_start()
                 walk_start = (dlat, dlon)
 
-        # Zona sem entregador (e sobra sem ninguém livre) vira uma rota própria, sem entregador definido.
+        # Zona sem entregador (e sobra sem nenhuma moto) vira uma rota própria, sem entregador definido.
         crew = [(d.label or f"Entregador {i + 1}", d.start.address or "") for i, d in enumerate(req.drivers)]
         own_start = [bool(d.start.address) or d.start.lat is not None for d in req.drivers]
         unassigned: set[int] = set()
@@ -929,19 +961,37 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             else:
                 zone_warnings.append(f"Zona \"{z.name}\": nenhuma entrega hoje e nenhum entregador; não gerou rota.")
         leftover = None
-        if rest_idx.size and not free_drivers:
+        if rest_idx.size and not motos:
             leftover = virtual("Fora das zonas")
-            free_drivers = [leftover]
+            motos = [leftover]
+        zone_of = {d: zi for zi, z in enumerate(specs) for d in z.drivers}
+
+        # quem não sai de casa parte do ponto da zona (se houver); todos chegam no ponto de chegada
+        for z in specs:
+            for d in z.drivers if z.profile == "moto" else ():
+                if z.start and not own_start[d]:
+                    starts[d] = z.start
+                    crew[d] = (crew[d][0], z.start_address)
+
+        # Divisão única: o restante e as zonas de moto com presentes, entre todas as motos de uma vez. Cada
+        # parada de zona só vai para o grupo dela; a do restante, para qualquer uma.
+        joint = [zi for zi, z in enumerate(specs) if z.profile == "moto" and z.drivers and zi not in no_crew]
+        main_idx, allowed = rest_idx, None
+        if joint:
+            main_idx = np.flatnonzero(np.isin(labels, [zonegroups.FREE, *joint]))
+            allowed = np.array([[labels[j] == zonegroups.FREE or d in specs[labels[j]].drivers for d in motos]
+                                for j in main_idx], dtype=bool).reshape(len(main_idx), len(motos))
+        balanced = set(motos) - {leftover}
 
         def sub(idx):
             return dict(stop_service=visit_service[idx], stop_deliveries=np.array([len(visits[j]) for j in idx]))
 
-        res = None if not free_drivers else solve(
-            stop_xy[rest_idx].reshape(-1, 2), np.array([starts[i] for i in free_drivers]).reshape(-1, 2),
+        res = None if not motos else solve(
+            stop_xy[main_idx].reshape(-1, 2), np.array([starts[i] for i in motos]).reshape(-1, 2),
             np.array(depot), matrix_fn,
             service_seconds=service, balance=req.balance, time_limit=time_limit,
-            zone_idx=zone_idx[rest_idx], zone_centers=zone_centers, zone_weight=zw, balance_by=req.balance_by,
-            km_tolerance=req.km_tolerance, **sub(rest_idx),
+            zone_idx=zone_idx[main_idx], zone_centers=zone_centers, zone_weight=zw, balance_by=req.balance_by,
+            km_tolerance=req.km_tolerance, allowed=allowed, **sub(main_idx),
         )
         total_seconds = res.total_seconds if res else 0
         wres = None
@@ -958,7 +1008,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
 
         for zi, z in enumerate(specs):
             idx = np.flatnonzero(labels == zi)
-            if not z.drivers:
+            if not z.drivers or zi in joint:
                 continue
             zstart = None
             if z.profile == "pe":
@@ -969,12 +1019,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                     service_seconds=service, balance=req.balance if len(z.drivers) > 1 else 0.0, open_end=True,
                     time_limit=zlimit(idx), balance_by=req.balance_by, **sub(idx),
                 )
-            else:
-                # quem não sai de casa parte do ponto da zona (se houver); todos chegam no ponto de chegada
-                for d in z.drivers:
-                    if z.start and not own_start[d]:
-                        starts[d] = z.start
-                        crew[d] = (crew[d][0], req.zones[zi].start.address or "")
+            else:       # zona sem nomes: a rota própria dela
                 zsol = solve(
                     stop_xy[idx].reshape(-1, 2), np.array([starts[d] for d in z.drivers]), np.array(depot), matrix_fn,
                     service_seconds=service, balance=req.balance, time_limit=zlimit(idx),
@@ -1004,6 +1049,10 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 })
                 t += sv
             travel = sum(legs)
+            # zone_deliveries: entregas da zona da própria rota; rest_deliveries: todas as outras. Rota de zona (moto
+            # ou a pé) tem as dela em zone; moto em zona soma o restante em rest; moto sem zona, sobra e o a pé do
+            # Centro têm tudo em rest.
+            own = sum(len(visits[j]) for j in idxs if i in zone_of and labels[j] == zone_of[i])
             zc = Counter(v[0].zone for v in seq).most_common()
             if mode == "pe":                      # a pé não volta: acaba na última entrega
                 end, end_addr = ((seq[-1][0].lat, seq[-1][0].lon), seq[-1][0].address) if seq else (start, start_addr)
@@ -1015,6 +1064,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
                 "start": {"lat": start[0], "lon": start[1], "address": start_addr},
                 "end": {"lat": end[0], "lon": end[1], "address": end_addr},
                 "count": len(seq), "deliveries": sum(len(v) for v in seq), "stops": rows,
+                "balanced": i in balanced, "zone_deliveries": own, "rest_deliveries": sum(len(v) for v in seq) - own,
                 "travel_min": round(travel / 60), "total_min": round((travel + sum(svc)) / 60),
                 "last_leg_min": round(legs[-1] / 60, 1) if legs else 0,
                 "km": round(sum(meters) / 1000, 1),
@@ -1027,13 +1077,15 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             }
 
         built: dict[int, dict] = {}
-        for j, i in enumerate(free_drivers):
-            idxs = [int(rest_idx[x]) for x in res.routes[j]]
+        for j, i in enumerate(motos):
+            idxs = [int(main_idx[x]) for x in res.routes[j]]
             built[i] = make_driver(
                 i, crew[i][0], starts[i], crew[i][1], idxs,
                 res.leg_seconds[j], res.leg_meters[j], depot, req.depot.address or "", "moto")
             if i == leftover:
                 built[i]["group"] = crew[i][0]
+            elif i in zone_of:
+                built[i]["group"] = specs[zone_of[i]].name
         for z, idx, zsol, zstart in zone_runs:
             for j, g in enumerate(z.drivers):
                 idxs = [int(idx[x]) for x in zsol.routes[j]]
@@ -1089,24 +1141,25 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             pedestrian_out["warning"] = (
                 f"A rota a pé tem {walker['deliveries']} entregas e leva cerca de {round(walker['total_min'] / 60, 1)} h, "
                 f"acima de {SETTINGS.pedestrian_max_hours:g} h. Considere dividir a zona do Centro com outro entregador.")
-        free_min = [d["total_min"] for d in drivers_out if not d["group"] and d["stops"]]
         near = zonegroups.near_border(stop_xy, specs)
         zones_out = []
         for zi, z in enumerate(specs):
             members = [drivers_out[g] for g in z.drivers]
             longest = max((m["total_min"] for m in members), default=0)
+            others = [d["total_min"] for d in drivers_out if d["balanced"] and d["stops"] and d["index"] not in z.drivers]
             warn = ""
             if z.profile == "pe" and longest > SETTINGS.pedestrian_max_hours * 60:
                 warn = (f"A rota mais longa a pé leva cerca de {round(longest / 60, 1)} h, acima de "
                         f"{SETTINGS.pedestrian_max_hours:g} h. Coloque mais entregadores nesta zona.")
-            elif z.profile == "moto" and free_min and zi not in no_crew and longest > 1.3 * (sum(free_min) / len(free_min)):
+            elif zi in joint and others and (labels == zi).any() and longest > 1.3 * (sum(others) / len(others)):
                 warn = (f"As rotas desta zona levam até {round(longest / 60, 1)} h, bem mais que as "
-                        f"{round(sum(free_min) / len(free_min) / 60, 1)} h médias dos entregadores livres. "
+                        f"{round(sum(others) / len(others) / 60, 1)} h médias dos outros entregadores. "
                         "Considere mais entregadores nela.")
             zones_out.append({
                 "name": z.name, "profile": z.profile, "polygon": z.polygon.tolist(), "drivers": z.drivers,
                 "unassigned": zi in no_crew,
-                "visits": int((labels == zi).sum()), "deliveries": sum(m["deliveries"] for m in members),
+                "visits": int((labels == zi).sum()),
+                "deliveries": int(sum(len(visits[j]) for j in np.flatnonzero(labels == zi))),     # só as da zona
                 "near_border": near[zi], "warning": warn,
             })
         failed = []                      # páginas sem lugar para o número, por PDF (com o nome, se há mais de um)
@@ -1126,6 +1179,7 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             "total_min": round(total_seconds / 60), "status": res.status if res else "ok",
             "deliveries": len(ok), "visits": len(visits), "extra_delivery_seconds": extra, "tolerance_seconds": tol, "traffic": req.traffic,
             "zone_purity": round(sum(a * b for a, b in shares) / max(sum(b for _, b in shares), 1), 2),
+            "out_of_band": _out_of_band(all_out, req.km_tolerance),
             "drivers": all_out, "pedestrian": pedestrian_out, "zones": zones_out, "zone_warnings": zone_warnings, "sides": sides,
             "has_pages": bool(job.sources), "stamp_failed": failed, "route_max_hours": SETTINGS.route_max_hours,
             "unrouted": [s.public() for s in job.stops if s.status == "revisar"],
@@ -1211,11 +1265,9 @@ def _run_solve(job: jobs.Job, req: SolveIn) -> None:
             old_total = by_idx[src]["total_min"] + by_idx[to]["total_min"]
             drivers = [nsrc if d["index"] == src else nto if d["index"] == to else d for d in res_["drivers"]]
             _number(drivers)      # cada rota conta a sua: só as duas mexidas mudam de números
+            res_["out_of_band"] = _out_of_band(drivers, req.km_tolerance)
             res_["drivers"] = drivers      # só depois de numeradas: um PDF ou CSV pode ser pedido a qualquer momento
             res_["total_min"] += nsrc["total_min"] + nto["total_min"] - old_total
-            by2 = {d["index"]: d for d in res_["drivers"]}
-            for z in res_["zones"]:
-                z["deliveries"] = sum(by2[g]["deliveries"] for g in z["drivers"])
             sh = [(d["main_zone_share"], d["count"]) for d in res_["drivers"] if d["index"] < len(crew) and d["count"] and not d["group"]]
             res_["zone_purity"] = round(sum(a * b for a, b in sh) / max(sum(b for _, b in sh), 1), 2)
             res_["manual_moves"] = res_.get("manual_moves", 0) + 1

@@ -76,7 +76,8 @@ def test_mover_parada_para_rota_sem_entregador():
     assert r.status_code == 200, r.text
     after = client.get(f"/api/jobs/{jid}/result").json()
     assert after["drivers"][3]["deliveries"] == 3 and after["drivers"][3]["unassigned"]
-    assert after["zones"][0]["deliveries"] == 3
+    assert after["zones"][0]["deliveries"] == 2      # só as da zona
+    assert (after["drivers"][3]["zone_deliveries"], after["drivers"][3]["rest_deliveries"]) == (2, 1)
 
 
 def test_moto_parte_do_ponto_da_zona_se_nao_sai_de_casa():
