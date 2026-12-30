@@ -30,6 +30,16 @@ PDF DE INTIMAÇÕES
 - Para proteger o código de barras, o número não é impresso no envelope quando há texto, imagem ou desenho
   no lugar dele, ou quando o app não consegue verificar. A tela avisa quais páginas saem sem número.
 
+ZONAS E QUEM VEIO HOJE
+- "Zonas de hoje": marque as zonas que valem no dia. Zona desmarcada continua salva.
+- "Quem veio hoje": desmarque quem faltou. Todos começam marcados a cada lista nova.
+- As entregas de uma zona ficam com os entregadores dela. O restante (fora das zonas, de zona desmarcada ou em
+  que ninguém veio) é dividido entre todas as motos presentes, com ou sem zona: quem tem folga pega mais.
+- A rota de zona diz quanto é de cada um: "18 da zona + 12 do restante".
+- Zona pesada não recebe ajuda: a tela avisa, e você decide se põe mais alguém nela.
+- "Carga parecida" busca km até ±15% da média e tempo parecido. O número de entregas pode variar.
+- Se as zonas não deixarem, a tela diz quais rotas ficaram fora da faixa de km.
+
 ROTAS, ENVELOPES E IMPRESSÃO
 - Cada rota tem uma letra. O envelope sai como "ROTA B  3/24" (rota B, entrega 3 de 24), sem nome de pessoa.
   Se faltar espaço, sai só o número.
@@ -43,7 +53,7 @@ ROTAS, ENVELOPES E IMPRESSÃO
 - Se mover uma parada de uma rota já aberta, ela passa a mostrar "imprimir de novo" até você abrir outra vez o
   PDF das intimações dela. A folha da rota sozinha não basta quando há envelopes.
 - "Recalcular rotas" pede um segundo toque se já houver rota enviada ou aberta para impressão.
-- Se você mudar equipe, partida, zonas, zonas de risco ou ajustes, a tela avisa que as rotas são do cálculo
+- Se você mudar equipe, quem veio, partida, zonas, zonas de risco ou ajustes, a tela avisa que as rotas são do cálculo
   anterior: recalcule, ou desfaça a mudança.
 - Se as rotas ou os nomes mudarem depois de registrar o dia no relatório de km, registre de novo.
 

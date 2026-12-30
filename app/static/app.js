@@ -115,9 +115,9 @@ function forgetPrefs() { try { localStorage.removeItem(PREF_KEY); } catch {} $("
 // ------------------------------------------------------------------ início
 const BY_LABEL = { stops: "paradas", time: "tempo de rota", km: "km rodados" };
 const BY_HELP = {
-  km: "Prioriza igualar os km de cada entregador; entregas e tempo também são equilibrados, com peso menor. Igualar km aumenta o total rodado.",
-  time: "Prioriza igualar o tempo de rota; km e entregas entram com peso menor.",
-  stops: "Prioriza igualar a quantidade de paradas; km, entregas e tempo entram com peso menor.",
+  km: "Prioriza igualar os km de cada entregador; o tempo de rota entra com peso menor. Igualar km aumenta o total rodado.",
+  time: "Prioriza igualar o tempo de rota; os km entram com peso menor.",
+  stops: "Prioriza igualar a quantidade de paradas; km e tempo entram com peso menor.",
 };
 const METHOD = {
   "tabela": "local, sem IA", "modelo salvo": "formato salvo, sem IA", "colunas indicadas": "colunas indicadas por você",
@@ -740,7 +740,8 @@ const kmTolerance = () => { const v = parseFloat($("km-tol").value); return Numb
 const BY_WHAT = { stops: "o número de paradas", time: "o tempo de rota", km: "os km rodados" };
 // O valor da barra é uma proporção entre dois objetivos que puxam em direções opostas.
 function balanceScale(by) {
-  return `0% = só agrupar por proximidade (menos km no total, carga desigual); 100% = redistribuir as paradas até igualar a carga, com prioridade para ${BY_WHAT[by]} (entregas e tempo também entram), mesmo que o total de km suba. Valores do meio aceitam alguma diferença para não subir tanto o total.`;
+  const also = by === "stops" ? "km e tempo também entram" : by === "time" ? "os km também entram" : "o tempo também entra";
+  return `0% = só agrupar por proximidade (menos km no total, carga desigual); 100% = redistribuir as paradas até igualar a carga, com prioridade para ${BY_WHAT[by]} (${also}), mesmo que o total de km suba. Valores do meio aceitam alguma diferença para não subir tanto o total.`;
 }
 function balanceNow(b) {
   const now = b === 0 ? "sem equilíbrio: um entregador pode ficar com bem mais trabalho que outro."
@@ -749,7 +750,7 @@ function balanceNow(b) {
     : "equilíbrio forte: carga bem parecida entre os entregadores, com mais km no total.";
   return `Agora (${pct(b)}): ${now}`;
 }
-const ZONE_SCALE = "A zona só desempata: com no máximo 15% de peso, a carga (km, entregas e tempo) vem antes. 0% ignora as zonas; 15% faz cada entregador preferir paradas da mesma zona quando isso não piora o equilíbrio.";
+const ZONE_SCALE = "A zona só desempata: com no máximo 15% de peso, a carga (km e tempo) vem antes. 0% ignora as zonas; 15% faz cada entregador preferir paradas da mesma zona quando isso não piora o equilíbrio.";
 function zoneNow(z) {
   const now = z === 0 ? "as zonas são ignoradas."
     : z < 0.06 ? "zonas pesam pouco."
@@ -792,11 +793,11 @@ function updatePlan() {
   $("balance-now").textContent = balanceNow(b); $("balance-scale").textContent = balanceScale(by);
   $("zone-now").textContent = zoneNow(z); $("zone-scale").textContent = ZONE_SCALE;
   const tol = toleranceMin(), kt = kmTolerance();
-  // Com margem de km, igualar "km" quer dizer: km dentro da faixa, e entregas e tempo igualados dentro dela.
+  // Com margem de km, igualar "km" quer dizer: km dentro da faixa, e o tempo igualado dentro dela.
   // O texto do seletor e o da margem dizem a mesma coisa, sem se contradizer.
-  if (by === "km" && kt !== null) $("balance-help").textContent = `Com a margem de km preenchida, o km de cada rota só precisa ficar a ±${Math.round(kt * 100)}% da média; dentro dela, o app iguala entregas e tempo.`;
+  if (by === "km" && kt !== null) $("balance-help").textContent = `Com a margem de km preenchida, o km de cada rota só precisa ficar a ±${Math.round(kt * 100)}% da média; dentro dela, o app iguala o tempo.`;
   $("km-tol-help").textContent = kt === null
-    ? "Vazio: o app tenta deixar os km parecidos entre os entregadores. Com um valor (ex.: 30), o km só precisa ficar dentro de ±30% da média e entregas e tempo passam a ser igualados: o total de km cai, mas os km deixam de ser parecidos."
+    ? `Vazio: o app tenta deixar os km parecidos entre os entregadores. Com um valor (ex.: 30), o km só precisa ficar dentro de ±30% da média e ${by === "stops" ? "o tempo e as paradas é que são igualados" : "o tempo é que é igualado"}: o total de km cai, mas os km deixam de ser parecidos.`
     : `Cada rota pode ter km até ${Math.round(kt * 100)}% acima ou abaixo da média sem penalidade.`;
   const preset = PRESETS[document.querySelector('input[name="preset"]:checked')?.value];
   const how = preset ? preset.label : `igualar ${BY_LABEL[by]} · ${pct(b)} · zonas ${pct(z)}${kt !== null ? ` · km ±${Math.round(kt * 100)}%` : ""}`;
@@ -1281,7 +1282,7 @@ function sheetFor(d, r) {
 // Resumo do dia para quem gerencia: totais e uma linha por entregador. Sem nomes de clientes nem endereços.
 function summarySheet(r) {
   const today = new Date().toLocaleDateString("pt-BR"), dr = r.drivers, all = dr.flatMap((d) => d.stops);
-  const free = dr.filter((d) => d.mode !== "pe" && !d.group);
+  const eq = dr.filter((d) => d.balanced);
   const sum = (a) => a.reduce((x, y) => x + y, 0), approx = all.filter((s) => s.precision === "aproximado").length;
   const fr = (a, f) => !a.length ? "–" : (Math.min(...a) === Math.max(...a) ? f(a[0]) : `${f(Math.min(...a))}–${f(Math.max(...a))}`);
   const line = (k, v) => el("tr", {}, el("th", {}, k), el("td", {}, v));
@@ -1291,8 +1292,8 @@ function summarySheet(r) {
     el("table", { class: "kv" }, el("tbody", {},
       line("Km somados", `${Math.round(sum(dr.map((d) => d.km)))} km`),
       line("Tempo somado de todas as rotas", fmtMin(sum(dr.map((d) => d.total_min)))),
-      line("Rotas livres (equilíbrio)", `${free.length}: entregas ${fr(free.map((d) => d.deliveries), String)} · tempo ${fr(free.map((d) => d.total_min), fmtMin)} · km ${fr(free.map((d) => d.km), Math.round)}`),
-      ...(r.zones || []).map((z) => line(`Zona ${z.name}`, `${z.deliveries} entregas · ${z.unassigned ? "sem entregador definido" : `${z.drivers.length} entregador${z.drivers.length === 1 ? "" : "es"}`} · ${z.profile === "pe" ? "a pé" : "moto"}`)),
+      line("Rotas de moto da divisão", `${eq.length}: entregas ${fr(eq.map((d) => d.deliveries), String)} · tempo ${fr(eq.map((d) => d.total_min), fmtMin)} · km ${fr(eq.map((d) => d.km), Math.round)}`),
+      ...(r.zones || []).map((z) => line(`Zona ${z.name}`, `${zoneCount(z.deliveries)} · ${z.unassigned ? "sem entregador definido" : `${z.drivers.length} entregador${z.drivers.length === 1 ? "" : "es"}`} · ${z.profile === "pe" ? "a pé" : "moto"}`)),
       ...(dr.some((d) => d.mode === "pe" && !d.group) ? [line("Entregador a pé (Centro)", `${dr.find((d) => d.mode === "pe" && !d.group).deliveries} entregas`)] : []),
       line("Posições aproximadas", `${approx} de ${all.length} paradas (só a rua foi localizada)`),
       line("Entregas de fora das rotas", `${r.unrouted.length} para revisar`),
@@ -1321,15 +1322,14 @@ function printNodes(nodes, title) {
 }
 
 // Veredito desigual: diz quem destoa no critério mais desigual e oferece o próximo passo, em vez de só alertar.
-function outliers(dr, spreads, kt, usedPreset) {
-  const crit = [["entregas", (d) => d.deliveries, (v) => `${v} entrega${v === 1 ? "" : "s"}`],
-    ["tempo", (d) => d.total_min, fmtMin], ...(kt ? [] : [["km", (d) => d.km, (v) => `${Math.round(v)} km`]])]
+function outliers(dr, spreads, kmCounts, usedPreset) {
+  const crit = [["tempo", (d) => d.total_min, fmtMin], ...(kmCounts ? [["km", (d) => d.km, (v) => `${Math.round(v)} km`]] : [])]
     .sort((a, b) => spreads[b[0]] - spreads[a[0]])[0];
   const [, val, fmt] = crit;
   const idx = dr.map((_, i) => i).filter((i) => dr[i].count);
   const hi = idx.reduce((a, i) => (val(dr[i]) > val(dr[a]) ? i : a), idx[0]);
   const lo = idx.reduce((a, i) => (val(dr[i]) < val(dr[a]) ? i : a), idx[0]);
-  const who = (i) => el("button", { class: "link", onclick: () => focusRoute(i), "aria-label": `Destacar a rota de ${dr[i].label} no mapa` }, dr[i].label);
+  const who = (i) => el("button", { class: "link", onclick: () => focusRoute(state.result.drivers.indexOf(dr[i])), "aria-label": `Destacar a rota de ${dr[i].label} no mapa` }, dr[i].label);
   const p = el("p", { class: "outliers" }, "Mais carregado: ", who(hi), ` (${fmt(val(dr[hi]))}) · mais leve: `, who(lo), ` (${fmt(val(dr[lo]))}).`);
   if (usedPreset && usedPreset !== "carga") {
     // com mensagens já enviadas, o botão Calcular pede confirmação: leva a pessoa até ele
@@ -1352,8 +1352,9 @@ const CRIT = { stops: "paradas", time: "tempo de rota", km: "km rodados" };
 function renderResult(r, opts = {}) {
   show("s3"); setStep(3);
   const n = r.drivers.length, dr = r.drivers, by = r.balance_by || "stops";
-  // O entregador a pé (Centro) e os grupos de zona ficam fora do equilíbrio: faixas, veredito e barras comparam só os livres.
-  const eq = dr.filter((d) => d.mode !== "pe" && !d.group), walker = dr.find((d) => d.mode === "pe" && !d.group);
+  // Faixas, veredito e barras comparam as rotas de moto da divisão (com ou sem zona). Ficam de fora as rotas a pé,
+  // as de zona sem entregador e a sobra sem nenhuma moto.
+  const eq = dr.filter((d) => d.balanced), walker = dr.find((d) => d.mode === "pe" && !d.group);
   const zones = r.zones || [];
   const counts = eq.map((d) => d.count), times = eq.map((d) => d.total_min), kms = eq.map((d) => d.km);
   const total = dr.reduce((a, d) => a + d.count, 0), all = dr.flatMap((d) => d.stops);   // paradas de todas as rotas
@@ -1363,18 +1364,16 @@ function renderResult(r, opts = {}) {
   const eqm = eq.map(metric), mx = eqm.length ? Math.max(...eqm) : 0, mn = eqm.length ? Math.min(...eqm) : 0;
   const diff = mx ? Math.round(((mx - mn) / mx) * 100) : 0;
   const dsp = (arr) => { if (!arr.length) return 0; const m = Math.max(...arr), l = Math.min(...arr); return m ? Math.round(((m - l) / m) * 100) : 0; };
-  const spreads = { km: dsp(kms), entregas: dsp(eq.map((d) => d.deliveries)), tempo: dsp(times) };
-  // Com tolerância de km, o km é avaliado contra a faixa (±t da média permite até 2t/(1+t) entre menor e maior).
-  const kt = r.km_tolerance, kmAllowed = kt ? Math.round(((2 * kt) / (1 + kt)) * 100) : null;
-  const worst = Math.max(kt ? 0 : spreads.km, spreads.entregas, spreads.tempo);
-  // A margem de km só vira alerta quando o operador a escolheu (em "Personalizado"); nas predefinições
-  // ela é um ajuste interno do cálculo, e passar dela é informação, não problema.
+  const spreads = { km: dsp(kms), tempo: dsp(times) };
+  // Com margem de km, o km só pesa no veredito quando alguma rota saiu da faixa (o servidor diz quais); sem margem,
+  // pesa sempre. O número de entregas é só informativo.
+  const kt = r.km_tolerance, kmCounts = !kt || r.out_of_band.length > 0;
+  const worst = Math.max(spreads.tempo, kmCounts ? spreads.km : 0);
   const usedPreset = (() => { try { return JSON.parse(sessionStorage.getItem(PRESET_KEY))?.[state.job] || null; } catch { return null; } })();
-  const chosenMargin = usedPreset === "custom";
-  const kmOut = kt != null && spreads.km > kmAllowed && chosenMargin;
-  // A cor segue o pior critério: nada de verde ao lado de "fora da faixa".
-  const verdictWord = worst <= 15 ? "bem equilibradas" : worst <= 30 ? "razoavelmente equilibradas" : "bem desiguais";
-  const verdictKind = worst > 30 || kmOut ? "warn" : "ok";
+  // A cor segue o pior critério: nada de verde ao lado de "fora da faixa" ou de zona pesada.
+  const heavy = zones.some((z) => z.profile !== "pe" && z.warning);
+  const verdictWord = heavy ? "desiguais por causa de zona pesada" : worst <= 15 ? "bem equilibradas" : worst <= 30 ? "razoavelmente equilibradas" : "bem desiguais";
+  const verdictKind = heavy || worst > 30 || r.out_of_band.length ? "warn" : "ok";
 
   const notes = [
     `Tempos e km ${estimated ? "estimados em linha reta (sem as ruas)" : "calculados pelas ruas"}`,
@@ -1383,12 +1382,15 @@ function renderResult(r, opts = {}) {
     `${pct(r.zone_purity)} das paradas ficam na zona principal do entregador`,
   ];
   const leftover = dr.find((d) => d.leftover);   // sobra sem ninguém livre
-  const outside = n - eq.length, zoneRoutes = dr.filter((d) => d.group && d !== leftover).length;
-  const outsideDriver = (d) => !!d.group || d.mode === "pe";
+  const apart = dr.filter((d) => !d.balanced), outside = apart.length;
+  const zoneApart = apart.filter((d) => d.group && d !== leftover).length;
+  const whyApart = [...(apart.some((d) => d.mode === "pe") ? ["as rotas a pé"] : []),
+    ...(apart.some((d) => d.mode !== "pe" && d.assignable && d !== leftover) ? ["as zonas sem entregador"] : [])].join(" e ");
+  const outsideDriver = (d) => !d.balanced;
   const plate = (d) => el("span", { class: "swatch mini", style: `background:${color(dr.indexOf(d))}`, title: d.label }, d.route);
   const multi = all.filter((s) => s.n_deliveries > 1).length;
   if (multi) notes.push(`${multi} paradas reúnem várias entregas no mesmo endereço (casa ou condomínio)`);
-  if (zones.length) notes.push(`${zones.length} zona${zones.length > 1 ? "s" : ""} desenhada${zones.length > 1 ? "s" : ""}: cada uma é dividida só entre os entregadores dela`);
+  if (zones.length) notes.push(zones.length > 1 ? `${zones.length} zonas hoje: as entregas de cada uma ficam com os entregadores dela` : "1 zona hoje: as entregas dela ficam com os entregadores dela");
   if (r.sides?.length) notes.push(`${r.sides.length} lado${r.sides.length > 1 ? "s" : ""} de rua nas divisas ${r.sides.length > 1 ? "foram juntados" : "foi juntado"} numa zona só (par ou ímpar)`);
   if (walker) notes.push("as entregas da zona do Centro (contorno tracejado no mapa) vão para o entregador a pé, que não entra no equilíbrio");
   if (mostApprox) notes.push(`${approxN} de ${all.length} posições são aproximadas (só a rua foi localizada; a ordem das paradas continua valendo)`);
@@ -1396,7 +1398,7 @@ function renderResult(r, opts = {}) {
   const reviewBtn = el("button", { class: "link", onclick: () => $("review-card").scrollIntoView({ behavior: "smooth", block: "start" }) }, "Revisar endereços");
   $("summary").replaceChildren(
     el("p", { class: "headline" }, `${n} rota${n > 1 ? "s" : ""} pront${n > 1 ? "as" : "a"}`
-      + (outside ? ` (${[...(eq.length ? [`${eq.length} livre${eq.length === 1 ? "" : "s"}`] : []), ...(zoneRoutes ? [`${zoneRoutes} de zona`] : []), ...(leftover ? ["1 fora das zonas"] : []), ...(walker ? ["1 a pé"] : [])].join(" + ")})` : "")
+      + (outside ? ` (${[...(eq.length ? [`${eq.length} de moto na divisão`] : []), ...(zoneApart ? [`${zoneApart} de zona à parte`] : []), ...(leftover ? ["1 fora das zonas"] : []), ...(walker ? ["1 a pé"] : [])].join(" + ")})` : "")
       + ` · ${r.deliveries} entregas em ${total} paradas`),
     el("p", { class: "tally", id: "summary-tally", hidden: "" }),
     ...(!eq.length ? [] : [el("dl", { class: "ranges" },
@@ -1405,13 +1407,13 @@ function renderResult(r, opts = {}) {
       el("div", {}, el("dt", {}, "Km"), el("dd", {}, `${fmtRange(kms, Math.round)} km`)),
       el("div", {}, el("dt", {}, "Paradas"), el("dd", {}, range(counts))),
     )]),
-    ...(outside && eq.length ? [el("p", { class: "ranges-cap" }, `Faixas e veredito: só as ${eq.length} rotas livres. O que está fora do equilíbrio aparece abaixo.`)] : []),
-    ...(outside ? [el("ul", { class: "outside" },
+    ...(outside && eq.length ? [el("p", { class: "ranges-cap" }, (eq.length > 1 ? `Faixas e veredito: só as ${eq.length} rotas de moto da divisão.` : "Faixas: só a rota de moto da divisão.") + ` Ficam à parte ${whyApart}.`)] : []),
+    ...(outside || zones.length ? [el("ul", { class: "outside" },
       ...zones.map((z) => {
         const ds = dr.filter((d) => d.group === z.name);
         return el("li", {}, el("span", { class: "plates" }, ...ds.map(plate)),
-          el("span", {}, el("strong", {}, z.name), ` · ${z.deliveries} entrega${z.deliveries === 1 ? "" : "s"} · ${z.profile === "pe" ? "a pé" : "moto"}`,
-            !ds.length ? " · sem entregas hoje" : z.unassigned ? ` · ${ds[0].unassigned ? "sem entregador" : ds[0].label} · ~${fmtMin(ds[0].total_min)}` : ` · ${fmtRange(ds.map((d) => d.total_min), fmtMin)} por entregador`,
+          el("span", {}, el("strong", {}, z.name), ` · ${zoneCount(z.deliveries)} · ${z.profile === "pe" ? "a pé" : "moto"}`,
+            !ds.length ? " · sem entregas hoje" : z.unassigned ? ` · ${ds[0].unassigned ? "sem entregador" : ds[0].label} · ~${fmtMin(ds[0].total_min)}` : ` · ${fmtRange(ds.map((d) => d.total_min), fmtMin)} por entregador${ds.some((d) => d.rest_deliveries) ? ", contando o restante" : ""}`,
             z.near_border ? ` · ${z.near_border} parada${z.near_border === 1 ? "" : "s"} a até 80 m do contorno (dentro ou fora): confira o lado` : ""));
       }),
       ...(leftover ? [el("li", {}, el("span", { class: "plates" }, plate(leftover)),
@@ -1428,10 +1430,11 @@ function renderResult(r, opts = {}) {
       if (alerts.length > 1) return [...long, el("details", { class: "alerts" }, el("summary", {}, icon("alert"), ` ${alerts.length} avisos sobre as zonas`, icon("chevron")), ...alerts.map((w) => el("p", { class: "alert-line" }, w)))];
       return [...long, ...alerts.map((w) => el("p", { class: "alert-line" }, icon("alert"), " ", w))];
     })(),
+    ...outOfBandTexts(r).map((t) => el("p", { class: "alert-line" }, icon("alert"), " ", t)),
     ...(eq.length > 1 ? [el("p", { class: `verdict ${verdictKind}` }, verdictKind === "ok" ? icon("check") : icon("alert"), " ",
-      `Rotas ${outside ? "livres " : ""}${verdictWord}` + (kmOut ? `, mas o km passou da margem de ±${Math.round(kt * 100)}%` : "") +
-      `. Diferença entre a menor e a maior: entregas ${spreads.entregas}% · tempo ${spreads.tempo}% · km ${spreads.km}%.`)] : []),
-    ...(eq.length > 1 && worst > 15 ? [outliers(eq, spreads, kt, usedPreset)] : []),
+      `Rotas ${outside ? "da divisão " : ""}${verdictWord}` + (r.out_of_band.length ? `${heavy ? " e" : ", mas"} o km saiu da faixa de ±${Math.round(kt * 100)}%` : "") +
+      `. Diferença entre a menor e a maior: tempo ${spreads.tempo}% · km ${spreads.km}%.`)] : []),
+    ...(eq.length > 1 && worst > 15 ? [outliers(eq, spreads, kmCounts, usedPreset)] : []),
     ...(r.stamp_failed?.length ? [el("p", { class: "alert-line" }, icon("alert"), " ", unstampedText(r.stamp_failed))] : []),
     el("p", { class: "alert-line", id: "summary-out", hidden: "" }),
     ...(r.risk?.areas ? [el("p", { class: "hint" }, r.risk.avoided
@@ -1484,13 +1487,13 @@ function renderResult(r, opts = {}) {
         ...(r.has_pages ? [el("a", { "data-pdf": `driver=${d.index}`, href: pdfHref(`driver=${d.index}`), target: "_blank", rel: "noopener", onclick: () => (more.open = false) },
           icon("print"), " Intimações desta rota (PDF, nova aba)")] : []),
         el("a", { href: `/api/jobs/${state.job}/export.csv?driver=${d.index}`, onclick: () => (more.open = false) }, icon("download"), " CSV desta rota")));
-    const zoneTxt = d.unassigned ? "sem entregador" : d.group ? d.group : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
+    const zoneTxt = d.unassigned ? "sem entregador" : d.group ? [d.group, zoneSplit(d)].filter(Boolean).join(" · ") : d.zones[0] ? `${d.zones[0].name}${d.zones.length > 1 ? ` +${d.zones.length - 1}` : ""}` : "sem paradas";
     const head = el("div", { class: "dhead" },
       el("span", { class: "swatch", style: `background:${color(i)}` }, d.route),
       el("div", { class: "dname" }, el("h3", { class: "dtitle" }, toggle), el("span", { class: "zone" }, zoneTxt, el("span", { class: "chip sent", hidden: "" }, icon("check"), " enviado"), el("span", { class: "chip printed", hidden: "" }, icon("print"), " aberta para impressão"), el("span", { class: "chip warn reprint", hidden: "" }, icon("alert"), " imprimir de novo")),
         ...(r.has_pages && d.deliveries ? [el("span", { class: "envs" }, `Envelopes ${d.route} 1${d.deliveries > 1 ? `–${d.deliveries}` : ""}`)] : [])),
       el("div", { class: "dnums" }, el("span", {}, `${d.count} paradas · ${d.deliveries} entregas`), el("span", {}, fmtMin(d.total_min)), el("span", {}, `${Math.round(d.km)} km`)),
-      el("div", { class: "bar" + (outsideDriver(d) ? " hatch" : ""), role: "img", "aria-label": `${d.label}: ${CRIT[by]} em relação à maior rota livre, ${Math.round((metric(d) / maxM) * 100)}%${outsideDriver(d) ? " (fora do equilíbrio das livres)" : ""}`, style: `--bar:${color(i)}` }, el("i", { style: `width:${Math.min(100, (metric(d) / maxM) * 100)}%` })),
+      el("div", { class: "bar" + (outsideDriver(d) ? " hatch" : ""), role: "img", "aria-label": `${d.label}: ${CRIT[by]} em relação à maior rota da divisão, ${Math.round((metric(d) / maxM) * 100)}%${outsideDriver(d) ? " (fora da divisão)" : ""}`, style: `--bar:${color(i)}` }, el("i", { style: `width:${Math.min(100, (metric(d) / maxM) * 100)}%` })),
       el("div", { class: "dact" }, copyRoute, copyLinks, more),
     );
     const row = el("article", { class: "driver" + (outsideDriver(d) ? " outside" : ""), "data-i": String(i), style: `--d:${i}` }, head, whoForm(d), body);
@@ -1514,7 +1517,29 @@ function renderResult(r, opts = {}) {
 }
 
 // Aviso depois de mover: todas as rotas que ainda esperam reimpressão, não só as duas mexidas.
-const reprintText = (codes) => (!codes.length ? "" : `Imprima de novo: ${codes.length > 1 ? `rotas ${codes.slice(0, -1).join(", ")} e ${codes.at(-1)}` : `rota ${codes[0]}`}.`);
+const routesText = (codes) => (codes.length > 1 ? `rotas ${codes.slice(0, -1).join(", ")} e ${codes.at(-1)}` : `rota ${codes[0]}`);
+const reprintText = (codes) => (!codes.length ? "" : `Imprima de novo: ${routesText(codes)}.`);
+
+const zoneCount = (n) => `${n} entrega${n === 1 ? "" : "s"} da zona`;
+// Quanto de uma rota de zona é da zona e quanto é do restante; "" nas outras rotas.
+function zoneSplit(d) {
+  const own = d.zone_deliveries, rest = d.rest_deliveries;
+  if (!d.group || d.leftover || !(own + rest)) return "";
+  if (!own) return `${rest} do restante, nenhuma da zona`;
+  return `${own} da zona` + (rest ? ` + ${rest} do restante` : "");
+}
+// Rotas fora da faixa de km. Só a que leva entregas da própria zona pode pôr a culpa nela.
+function outOfBandTexts(r) {
+  const out = r.drivers.filter((d) => r.out_of_band.includes(d.route));
+  const zoned = (d) => !!d.group && d.zone_deliveries > 0;
+  return [true, false].flatMap((byZone) => {
+    const codes = out.filter((d) => zoned(d) === byZone).map((d) => d.route);
+    if (!codes.length) return [];
+    const one = codes.length === 1, who = routesText(codes);
+    const why = !byZone ? "" : one ? ": a zona dela não permite dividir mais" : ": as zonas delas não permitem dividir mais";
+    return [`${who[0].toUpperCase()}${who.slice(1)} ${one ? "ficou" : "ficaram"} fora da faixa de km${why}.`];
+  });
+}
 
 // ---- mover uma parada para outro entregador de moto, com o antes e depois dos dois
 const routeTag = (x) => `Rota ${x.route} (${x.label})`;    // duas rotas podem ter o mesmo nome: o código distingue
@@ -1533,7 +1558,7 @@ async function startMove(s, sel) {
   let pv;
   try { pv = await post(`/api/jobs/${state.job}/move`, { stop: s.id, to, preview: true }); }
   catch (e) { $("sent-last").textContent = e.message; announce(e.message); return; }
-  const dr = state.result.drivers, eq = (x) => x.mode !== "pe" && !x.group;
+  const dr = state.result.drivers;
   const tag = (k) => routeTag(dr.find((x) => x.index === k)), from = tag(pv.from), dest = tag(pv.to);
   const after = dr.map((x) => x.index === pv.from ? { ...x, ...pv.after.from } : x.index === pv.to ? { ...x, ...pv.after.to } : x);
   const row = (label, b, a) => el("tr", {}, el("th", {}, label),
@@ -1542,10 +1567,11 @@ async function startMove(s, sel) {
   $("move-table").replaceChildren(
     el("thead", {}, el("tr", {}, el("th", {}, ""), el("th", {}, "Entregas"), el("th", {}, "Tempo"), el("th", {}, "Km"))),
     el("tbody", {}, row(from, pv.before.from, pv.after.from), row(dest, pv.before.to, pv.after.to)));
-  const free = dr.filter(eq), freeAfter = after.filter(eq);
-  $("move-balance").textContent = free.some((x) => x.index === pv.from || x.index === pv.to)
-    ? `Entre as rotas livres: tempo ${rangeTxt(free.map((x) => x.total_min), fmtMin)} → ${rangeTxt(freeAfter.map((x) => x.total_min), fmtMin)} · entregas ${rangeTxt(free.map((x) => x.deliveries), String)} → ${rangeTxt(freeAfter.map((x) => x.deliveries), String)}.`
-    : "Nenhuma das duas é uma rota livre: as faixas de equilíbrio das livres não mudam.";
+  const eq = dr.filter((x) => x.balanced), eqAfter = after.filter((x) => x.balanced);
+  const change = (f, fmt) => `${rangeTxt(eq.map(f), fmt)} → ${rangeTxt(eqAfter.map(f), fmt)}`;
+  $("move-balance").textContent = eq.some((x) => x.index === pv.from || x.index === pv.to)
+    ? `Nas rotas de moto da divisão: tempo ${change((x) => x.total_min, fmtMin)} · km ${change((x) => x.km, (v) => String(Math.round(v)))} · entregas ${change((x) => x.deliveries, String)}.`
+    : "Nenhuma das duas entra na divisão: as faixas não mudam.";
   const marked = [pv.from, pv.to].filter((k) => state.sent[k] && (state.sent[k].rota || state.sent[k].links)).map(tag);
   // cada rota conta os seus envelopes: só os das duas mexidas mudam
   const renum = state.result.has_pages ? dr.filter((x) => x.index === pv.from || x.index === pv.to).map(routeTag) : [];
