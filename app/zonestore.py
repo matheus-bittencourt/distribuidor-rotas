@@ -12,7 +12,7 @@ import threading
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .mapdata import base_dir
 
@@ -31,6 +31,7 @@ class SavedZone(BaseModel):
     edge: float = Field(0.0, ge=0, le=500)
     parity_m: float = Field(60.0, ge=0, le=200)                         # margem da divisão par/ímpar
     poly: list[tuple[float, float]] = Field(min_length=3, max_length=500)   # [lat, lon]
+    active: bool = True                                                 # zona marcada para a divisão
 
 
 class SavedStart(BaseModel):
@@ -57,7 +58,16 @@ class SavedZones(BaseModel):
     require: bool = False                                               # exigir entregador em todas as zonas
     parity: bool = False                                                # separar lados par e ímpar nas divisas
     rules: list[SideRule] = Field(default_factory=list, max_length=2000)
-    use: bool = True                                                    # dividir usando as zonas (False = só os presets)
+    use: bool = True                                                    # antigo: só lido, para converter em `active`
+
+    @model_validator(mode="after")
+    def _converter_use(self):
+        """Arquivo ou tela antiga com `use: false` (dividir sem as zonas): todas ficam desmarcadas."""
+        if not self.use:
+            for z in self.zones:
+                z.active = False
+            self.use = True
+        return self
 
 
 def load() -> SavedZones:

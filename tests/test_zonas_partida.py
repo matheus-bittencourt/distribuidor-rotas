@@ -1,6 +1,8 @@
 """Zonas sem entregador, ponto de partida por zona e rota a pé que acaba na última entrega."""
+import json
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import main, zonestore
@@ -9,6 +11,7 @@ from test_zone_groups import LESTE, NORTE, _codes, _solve
 
 client = TestClient(main.app)
 PONTO = {"lat": -30.0300, "lon": -51.1900}
+ZONA_ANTIGA = {"name": "X", "poly": [[-30, -51], [-30, -50.9], [-30.1, -50.9]]}     # sem o campo "active"
 
 
 def _xy(p):
@@ -130,3 +133,33 @@ def test_sobra_sem_ninguem_e_marcada():
     res = _solve(_job_with(OUTSIDE), [{"name": "Leste", "polygon": LESTE}], drivers=[])
     assert [(d["leftover"], d["assignable"]) for d in res["drivers"]] == [(False, True), (True, True)]
     assert res["route_max_hours"] == 10
+
+
+@pytest.mark.parametrize("use, ativa", [(True, True), (False, False)])
+def test_arquivo_antigo_converte_use(use, ativa):
+    zonestore.PATH.write_text(json.dumps({"use": use, "zones": [ZONA_ANTIGA]}), encoding="utf-8")
+    d = zonestore.load()
+    assert d.use is True and [z.active for z in d.zones] == [ativa]
+
+
+@pytest.mark.parametrize("use, ativa", [(True, True), (False, False)])
+def test_put_da_tela_antiga_converte_use(use, ativa):
+    assert client.put("/api/zonas", json={"use": use, "zones": [ZONA_ANTIGA]}).status_code == 200
+    salvo = json.loads(zonestore.PATH.read_text(encoding="utf-8"))
+    assert salvo["use"] is True and [z["active"] for z in salvo["zones"]] == [ativa]
+
+
+def test_use_falso_sem_zonas():
+    assert client.put("/api/zonas", json={"use": False, "zones": []}).json() == {"saved": 0}
+    got = client.get("/api/zonas").json()
+    assert got["use"] is True and got["zones"] == []
+
+
+def test_zona_desmarcada_continua_salva():
+    client.put("/api/zonas", json={"zones": [{**ZONA_ANTIGA, "active": False}]})
+    assert client.get("/api/zonas").json()["zones"][0]["active"] is False
+
+
+def test_arquivo_que_nao_e_objeto_abre_vazio():
+    zonestore.PATH.write_text("[1, 2]", encoding="utf-8")
+    assert zonestore.load() == zonestore.SavedZones()
