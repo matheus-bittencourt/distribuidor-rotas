@@ -20,7 +20,9 @@ Com `allowed` (quem pode levar cada parada, para zonas protegidas), as etapas 1 
 paradas com os mesmos permitidos e a redistribuição nunca passa uma parada a quem não pode levá-la. Zona
 pesada (o tempo de rota só com ela já passa do que os outros levariam ficando com todo o restante) é igualada à
 parte: não recebe o restante e não entra na média dos outros, que senão alongariam as próprias rotas à toa.
-O restante começa repartido pela folga de tempo de cada um.
+O restante começa repartido pela folga de tempo de cada um. Com km em faixa, a zona que tem folga de tempo mas
+só com as suas paradas já passa da faixa fica na conta do tempo e fora da do km: não há como trazê-la para
+dentro, e a média maior faria os outros alongarem as rotas.
 
 Medido (1400 entregas reais de Porto Alegre, 14 entregadores, mesma partida): agrupar por manchas de bairro
 deixava km 33-120, entregas 90-112 e tempo 5,3-8,7 h; igualar só km deixava entregas de 8 a 170. Esta
@@ -234,12 +236,13 @@ def _sectors(idx, drivers, stop_latlon, depot_latlon, travel, dist, service, del
 
 
 def _rebalance(routes, k, n, depot, dist, travel, service, dels, weights, zone_idx=None, zone_pen=0.0,
-               max_iters=1500, km_growth_pen=0.0, km_band=None, allowed=None, drivers=None):
+               max_iters=1500, km_growth_pen=0.0, km_band=None, allowed=None, drivers=None, km_skip=None):
     """Move paradas da rota mais sobrecarregada para as folgadas, medindo o efeito REAL (custo de remover e de
     inserir na melhor posição) em km, entregas e tempo de cada rota. Minimiza a soma dos desvios quadrados
     relativos de cada medida, ponderados por `weights` = (km, entregas, tempo) + uma penalidade pequena por
     parada fora da zona "de origem" do entregador. `allowed` (paradas, entregadores): quem pode receber cada
-    parada. `drivers`: de quem é cada rota (padrão: 0..k-1), para igualar só parte dos entregadores."""
+    parada. `drivers`: de quem é cada rota (padrão: 0..k-1), para igualar só parte dos entregadores.
+    `km_skip` (só com faixa): rotas que não entram na faixa de km, nem na média nem com o próprio desvio."""
     wk, wd, wt = weights
     paths = [[n + d, *routes[v], depot] for v, d in enumerate(range(k) if drivers is None else drivers)]
     km = np.array([dist[p[:-1], p[1:]].sum() / 1000 for p in paths])
@@ -253,6 +256,11 @@ def _rebalance(routes, k, n, depot, dist, travel, service, dels, weights, zone_i
     else:
         home, zm = None, np.zeros(k)
 
+    km_in = np.ones(k) if km_skip is None else 1.0 - km_skip      # 0 = fora da faixa de km
+
+    def km_mean():
+        return km.mean() if km_skip is None else (km * km_in).sum() / max(km_in.sum(), 1.0)
+
     def fm(S1, S2):                       # soma de (m_v/média - 1)^2 a partir de S1 = soma e S2 = soma dos quadrados
         return k * k * S2 / np.maximum(S1 * S1, 1e-9) - k
 
@@ -262,7 +270,7 @@ def _rebalance(routes, k, n, depot, dist, travel, service, dels, weights, zone_i
     def km_term():
         if km_band is None:
             return fm(km.sum(), (km ** 2).sum())
-        return pen_band(km, km.mean()).sum()
+        return (km_in * pen_band(km, km_mean())).sum()
 
     def total():
         return (wk * km_term() + wd * fm(dl.sum(), (dl ** 2).sum())
@@ -270,9 +278,9 @@ def _rebalance(routes, k, n, depot, dist, travel, service, dels, weights, zone_i
                 + km_growth_pen * (km.sum() / km0 - 1))
 
     def load(v):
-        kdev = km[v] / km.mean() - 1
+        kdev = km[v] / km_mean() - 1
         if km_band is not None:        # dentro da faixa o km não conta como sobrecarga
-            kdev = np.sign(kdev) * max(0.0, abs(kdev) - km_band)
+            kdev = np.sign(kdev) * max(0.0, abs(kdev) - km_band) * km_in[v]
         return wk * kdev + wd * (dl[v] / dl.mean() - 1) + wt * (tm[v] / tm.mean() - 1)
 
     moves = 0
@@ -315,9 +323,10 @@ def _rebalance(routes, k, n, depot, dist, travel, service, dels, weights, zone_i
                     if km_band is None:
                         km_f = fm(S["km"][0] + dk, S["km"][1] - km[a] ** 2 - km[b] ** 2 + ka ** 2 + kb ** 2)
                     else:
-                        mu = km.mean()
-                        km_f = (pen_band(km, mu).sum() - pen_band(km[a], mu) - pen_band(km[b], mu)
-                                + pen_band(ka, mu) + pen_band(kb, mu))
+                        mu = km_mean()
+                        km_f = ((km_in * pen_band(km, mu)).sum()
+                                - km_in[a] * pen_band(km[a], mu) - km_in[b] * pen_band(km[b], mu)
+                                + km_in[a] * pen_band(ka, mu) + km_in[b] * pen_band(kb, mu))
                     f = (wk * km_f
                          + wd * fm(S["dl"][0], S["dl"][1] - dl[a] ** 2 - dl[b] ** 2 + da ** 2 + db ** 2)
                          + wt * fm(S["tm"][0] + (ta + tb - tm[a] - tm[b]), S["tm"][1] - tm[a] ** 2 - tm[b] ** 2 + ta ** 2 + tb ** 2))
@@ -365,6 +374,18 @@ def _heavy_teams(teams: list[np.ndarray], zone_time: np.ndarray, level) -> list[
         others = rest_of
         heavy.append(left.pop(i))
     return heavy
+
+
+def _far_teams(teams: list[np.ndarray], others: np.ndarray, zone_km: np.ndarray, km: np.ndarray,
+               band: float) -> np.ndarray:
+    """Marca quem é de zona que, só com as suas paradas (`zone_km`), já passa da faixa em torno do km médio que
+    os demais teriam com o restante repartido (`km`)."""
+    far = np.zeros(len(km), dtype=bool)
+    for team in teams:
+        rest_of = np.setdiff1d(others, team)
+        if np.isin(team, others).all() and rest_of.size:
+            far[team] = zone_km[team].mean() > (1 + band) * km[rest_of].mean()
+    return far
 
 
 def solve(
@@ -435,6 +456,7 @@ def solve(
                         adapt, how, zone_idx, zone_centers, zw, **kw)
 
     teams = [np.arange(k)]                  # quem é igualado entre si
+    far = np.zeros(k, dtype=bool)           # quem fica fora da faixa de km
     if allowed is None:
         assigned = sectors(np.arange(n), list(range(k)))
     else:   # um grupo por conjunto igual de permitidos, cada um repartido entre os seus
@@ -457,16 +479,28 @@ def solve(
 
         zone_time = np.array([hours(v) if assigned[v].size else 0.0 for v in range(k)])
 
-        def level(who):                     # tempo médio de `who` repartindo todo o restante entre eles
-            got = sectors(rest, who, how=0.0) if rest.size else {}
+        def shared(who):                    # o restante todo repartido entre `who`, sem ajuste de largura
+            return sectors(rest, who, how=0.0) if rest.size else {}
+
+        def level(who, got=None):           # tempo médio de `who` com essa repartição
+            got = shared(who) if got is None else got
             return np.mean([hours(v, got.get(v, ())) for v in who])
 
         if balance > 0:
-            heavy = _heavy_teams(_zone_teams(allowed), zone_time, level)
+            zones = _zone_teams(allowed)
+            heavy = _heavy_teams(zones, zone_time, level)
             others = np.setdiff1d(np.arange(k), np.concatenate([np.empty(0, dtype=int), *heavy]))
             teams = [others, *heavy]
+            got = shared(others)
+            if km_tolerance is not None:
+                def length(v, extra=()):    # km estimado, como `hours`
+                    return _nn_cost(dist, n + v, np.concatenate([assigned[v], np.asarray(extra, dtype=int)]), depot)
+
+                zone_km = np.array([length(v) if assigned[v].size else 0.0 for v in range(k)])
+                km = np.array([length(v, got.get(v, ())) for v in range(k)])
+                far = _far_teams(zones, others, zone_km, km, km_tolerance)
             if rest.size:                   # o restante começa repartido pela folga de cada um
-                top = level(others)
+                top = level(others, got)
                 gap = top - zone_time[others]
                 start = others[gap > MIN_SLACK * top]
                 start, gap = (start, gap[gap > MIN_SLACK * top]) if start.size else (others, None)
@@ -501,7 +535,8 @@ def solve(
                 got_team, m = _rebalance(
                     [routes[v] for v in team], len(team), n, depot, dist, travel, service, dels, w, zone_idx, pen,
                     max_iters=max(600, 2 * n), km_growth_pen=KM_GROWTH_PEN * (1 - balance) + tie_pen,
-                    km_band=km_tolerance, allowed=None if allowed is None else allowed[:, team], drivers=team)
+                    km_band=km_tolerance, allowed=None if allowed is None else allowed[:, team], drivers=team,
+                    km_skip=far[team] if far[team].any() else None)
                 for v, route in zip(team, got_team):
                     routes[v] = route
                 moves += m

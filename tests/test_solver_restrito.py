@@ -273,3 +273,39 @@ def test_zona_densa_e_perto_recebe_parte_do_restante():
 def test_zona_pesada_com_todas_as_paradas_nao_divide_por_zero():
     r, allowed = _run(zonas={(0, 1): 40}, resto=0, k=4, balance=1.0)
     assert _ok(r, allowed) and r.routes[2] == [] and r.routes[3] == []
+
+
+@pytest.mark.parametrize("na_zona,centro", [(40, (-30.16, -51.12)), (20, (-30.30, -51.10))])
+def test_zona_longe_com_poucas_paradas_nao_estica_o_km_dos_outros(na_zona, centro, monkeypatch):
+    # há folga de tempo, mas só a zona já passa da faixa de km: entra na conta do tempo e não na do km
+    pts, starts, allowed = _cinturao(na_zona, 0.03, np.array(centro))
+    run = lambda: solve(pts, starts, DEPOT, _matriz, 120, 1.0, 3, km_tolerance=0.15, allowed=allowed)
+    r = run()
+    monkeypatch.setattr(S, "BAND_WEIGHTS", (0.0, 0.0, 1.0))      # referência: o km fora do objetivo
+    ref = run()
+    km, km_ref = (sum(map(sum, x.leg_meters)) for x in (r, ref))
+    t = _tempos(r)
+    assert _ok(r, allowed) and km <= 1.05 * km_ref, km / km_ref
+    assert max(t) / min(t) <= 1.15, t
+
+
+@pytest.mark.parametrize("da_zona,quem_comeca", [(1470, [1, 2]), (1350, [0, 1, 2])])   # folga de 1,3% e de 6,9%
+def test_quem_quase_nao_tem_folga_comeca_sem_restante(da_zona, quem_comeca, monkeypatch):
+    # tudo no mesmo ponto (sem deslocamento): 0 tem uma parada de zona e há 30 de 100 s de restante
+    iniciais = []
+    original = S._sectors
+
+    def espia(idx, drivers, *a, **kw):
+        if len(idx) == 30 and a[7] > 0:          # a[7] = quanto igualar: a estimativa do nível usa 0
+            iniciais.append(list(drivers))
+        return original(idx, drivers, *a, **kw)
+
+    monkeypatch.setattr(S, "_sectors", espia)
+    # só o começo interessa; sem deslocamento, a redistribuição não tem km para comparar
+    monkeypatch.setattr(S, "_rebalance", lambda routes, *a, **kw: (routes, 0))
+    pts = np.tile(DEPOT, (31, 1))
+    allowed = np.ones((31, 3), dtype=bool)
+    allowed[0, 1:] = False
+    r = solve(pts, np.tile(DEPOT, (3, 1)), DEPOT, _matriz, 120, 1.0, 3, stop_service=[da_zona] + [100] * 30,
+              allowed=allowed)
+    assert _ok(r, allowed) and iniciais == [quem_comeca], iniciais
