@@ -39,8 +39,9 @@ def test_zona_de_moto_so_com_o_grupo_dela():
     jid = _job_with(OUTSIDE)    # B0..B3: B0 e B1 no LESTE
     res = _solve(jid, [{"name": "Leste", "polygon": LESTE, "drivers": [1]}])
     a, b, c = res["drivers"][:3]
-    assert _codes(b) == {"B0", "B1"} and b["group"] == "Leste" and b["mode"] == "moto"
-    assert _codes(a) | _codes(c) == {"B2", "B3"} and _codes(a).isdisjoint(_codes(b)) and not a["group"]
+    assert {"B0", "B1"} <= _codes(b) and b["group"] == "Leste" and b["mode"] == "moto"     # a zona não perde entregas
+    assert not {"B0", "B1"} & (_codes(a) | _codes(c)) and {"B2", "B3"} <= _codes(a) | _codes(b) | _codes(c)
+    assert not a["group"] and not c["group"]
     z = res["zones"][0]
     assert (z["name"], z["profile"], z["drivers"], z["deliveries"]) == ("Leste", "moto", [1], 2)
     assert z["polygon"] and not res["zone_warnings"]
@@ -52,8 +53,9 @@ def test_dois_entregadores_na_mesma_zona_dividem_so_ela():
     jid = _job_with(pts + [OUTSIDE[3]])
     res = _solve(jid, [{"name": "Leste", "polygon": LESTE, "drivers": [0, 1]}])
     a, b, c = res["drivers"][:3]
-    assert a["count"] + b["count"] == 5 and a["count"] > 0 and b["count"] > 0
-    assert a["group"] == b["group"] == "Leste" and _codes(c) == {"B5"}
+    assert a["zone_deliveries"] + b["zone_deliveries"] == 5 and a["count"] > 0 and b["count"] > 0
+    assert a["group"] == b["group"] == "Leste" and _codes(c) <= {"B5"}
+    assert "B5" in _codes(a) | _codes(b) | _codes(c)
 
 
 def test_zona_a_pe_usa_rota_de_pedestre_e_sai_do_ponto_dela():
@@ -89,7 +91,8 @@ def test_parada_em_duas_zonas_fica_com_a_primeira_da_lista():
     jid = _job_with(OUTSIDE)
     res = _solve(jid, [{"name": "Primeira", "polygon": SOBREPOSTA, "drivers": [0]},
                        {"name": "Leste", "polygon": LESTE, "drivers": [1]}])
-    assert _codes(res["drivers"][0]) == {"B0"} and _codes(res["drivers"][1]) == {"B1"}
+    a, b = res["drivers"][:2]
+    assert "B0" in _codes(a) and "B1" in _codes(b) and "B1" not in _codes(a) and "B0" not in _codes(b)
     assert any("também estão em outra zona" in w for w in res["zone_warnings"])
 
 
@@ -115,14 +118,14 @@ def test_validacoes():
 def test_sem_entregador_livre_para_o_resto_da_erro_claro():
     jid = _job_with(OUTSIDE)
     body = {"depot": {"address": ""}, "drivers": [{"label": "A"}], "time_limit": 5, "require_drivers": True,
-            "zones": [{"name": "Leste", "polygon": LESTE, "drivers": [0]}]}
+            "zones": [{"name": "Leste", "polygon": LESTE, "profile": "pe", "drivers": [0]}]}
     client.post(f"/api/jobs/{jid}/solve", json=body)
     for _ in range(100):
         j = client.get(f"/api/jobs/{jid}").json()
         if j["state"] in ("pronto", "erro"):
             break
         time.sleep(0.1)
-    assert j["state"] == "erro" and "entregador livre" in j["error"]
+    assert j["state"] == "erro" and "nenhum entregador de moto" in j["error"]
 
 
 def test_todas_as_entregas_continuam_roteirizadas_uma_vez():

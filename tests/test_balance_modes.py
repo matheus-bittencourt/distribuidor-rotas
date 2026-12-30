@@ -1,8 +1,10 @@
 import numpy as np
 import pytest
 
+import app.solver as S
 from app.matrix import estimated_dist_m, estimated_matrix
 from app.solver import solve
+from test_solver import _data
 
 DEPOT = np.array([-30.0262, -51.2062])
 
@@ -94,8 +96,9 @@ def test_zone_weight_is_capped_at_15_percent():
     assert sorted(i for x in r.routes for i in x) == list(range(len(pts)))
 
 
-def test_km_tolerance_band_saves_km_and_keeps_deliveries_and_time_balanced():
-    """Com tolerância de km, entregas e tempo seguem equilibrados e o total de km não sobe (costuma cair)."""
+def test_km_tolerance_band_saves_km_and_keeps_time_balanced():
+    """Com tolerância de km, o tempo segue equilibrado e o total de km não sobe (costuma cair). O número de
+    entregas não pesa: ele já aparece no tempo parado."""
     pts = _uneven_city()
     dels = np.random.default_rng(4).integers(1, 5, len(pts))
     svc = 120 + 45 * (dels - 1) + 60 * dels
@@ -104,6 +107,34 @@ def test_km_tolerance_band_saves_km_and_keeps_deliveries_and_time_balanced():
     strict, band = run(None), run(0.30)
     assert sorted(i for x in band.routes for i in x) == list(range(len(pts)))
     km_s, _, _ = _loads(strict, svc, dels)
-    km_b, dl_b, hr_b = _loads(band, svc, dels)
+    km_b, _, hr_b = _loads(band, svc, dels)
     assert km_b.sum() <= km_s.sum() * 1.05
-    assert _spread(dl_b) <= 0.25 and _spread(hr_b) <= 0.25, (dl_b, hr_b)
+    assert _spread(hr_b) <= 0.25, hr_b
+
+
+def _band(pts, monkeypatch=None):
+    """(maior desvio de km, diferença de tempo, km total) na faixa de ±15%; com monkeypatch, os pesos antigos."""
+    if monkeypatch:
+        monkeypatch.setattr(S, "BAND_WEIGHTS", (6.0, 1.0, 1.0))
+        monkeypatch.setattr(S, "BAND_ADAPT_WEIGHTS", (0.25, 1.0, 1.0))
+        monkeypatch.setattr(S, "KM_TIE_PEN", 0.0)
+    r = solve(pts, np.tile(DEPOT, (5, 1)), DEPOT, lambda c: (estimated_matrix(c), estimated_dist_m(c)),
+              120, 1.0, 10, balance_by="km", km_tolerance=0.15)
+    if monkeypatch:
+        monkeypatch.undo()
+    assert sorted(i for x in r.routes for i in x) == list(range(len(pts)))
+    km, _, hr = _loads(r, np.full(len(pts), 120), np.ones(len(pts)))
+    return np.abs(km / km.mean() - 1).max(), _spread(hr), km.sum()
+
+
+@pytest.mark.parametrize("seed", [3, 7])
+def test_band_holds_km_and_time_without_more_total_km(seed, monkeypatch):
+    pts = _data(200, 5, seed)[0]
+    before, now = _band(pts, monkeypatch), _band(pts)
+    assert now[0] <= 0.15 and now[1] <= 0.15 and now[2] <= before[2] * 1.02, (before, now)
+
+
+def test_band_in_uneven_city_saves_total_km(monkeypatch):
+    # a faixa de ±15% de km não é alcançável nesta cidade (nem com os pesos antigos): não é exigida aqui
+    before, now = _band(_uneven_city(), monkeypatch), _band(_uneven_city())
+    assert now[1] <= 0.20 and now[2] <= before[2] * 1.02, (before, now)

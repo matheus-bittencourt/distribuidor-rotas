@@ -90,9 +90,12 @@ def test_mover_parada_da_zona_atualiza_a_contagem_da_zona():
     res = _solve(jid, [{"name": "Leste", "polygon": LESTE, "drivers": [1]}], drivers=[{"label": "A"}, {"label": "B"}, {"label": "C"}])
     z0 = res["zones"][0]["deliveries"]
     assert z0 >= 1
-    stop = res["drivers"][1]["stops"][0]["deliveries"][0]["id"]
+    b = res["drivers"][1]
+    stop = next(x["id"] for s in b["stops"] for x in s["deliveries"] if x["code"] == "B0")     # uma da zona
     client.post(f"/api/jobs/{jid}/move", json={"stop": stop, "to": 0, "preview": False})
-    assert client.get(f"/api/jobs/{jid}/result").json()["zones"][0]["deliveries"] == z0 - 1
+    after = client.get(f"/api/jobs/{jid}/result").json()
+    assert after["zones"][0]["deliveries"] == z0                        # a zona continua com as mesmas entregas
+    assert after["drivers"][1]["zone_deliveries"] == b["zone_deliveries"] - 1
 
 
 def test_mover_parada_erros():

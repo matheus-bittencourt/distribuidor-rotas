@@ -3,7 +3,7 @@
 Precedência (a regra do entregador a pé vem primeiro):
   1. zona a pé do Centro (pedestrian_zone.json): vai sempre para o entregador a pé;
   2. zonas desenhadas, na ordem da lista: a primeira que contém a parada fica com ela;
-  3. o resto vai para os entregadores livres (os que não estão em nenhuma zona).
+  3. o resto vai para qualquer entregador de moto, esteja ou não em uma zona.
 """
 from __future__ import annotations
 
@@ -22,9 +22,10 @@ class ZoneSpec:
     polygon: np.ndarray                      # (n, 2) lat, lon
     profile: str = "moto"                    # moto | pe
     drivers: list[int] = field(default_factory=list)   # posições na lista de entregadores
-    start: tuple[float, float] | None = None  # perfil "pe": ponto onde o grupo sai e volta
+    start: tuple[float, float] | None = None  # ponto de saída do grupo (moto: de quem não sai de casa)
     edge_m: float = 0.0                      # faixa em volta do contorno que também conta como da zona
     parity_m: float = 0.0                    # margem da divisão par/ímpar nas divisas (0 = desligada)
+    start_address: str = ""                  # endereço digitado do ponto de saída
 
 
 def assign(stop_xy: np.ndarray, in_builtin: np.ndarray, zones: list[ZoneSpec]) -> tuple[np.ndarray, list[str]]:
